@@ -1,8 +1,16 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.photos import photo_urls
+
+KST = timezone(timedelta(hours=9))
+
+
+def _check_not_future(value: Optional[date]) -> Optional[date]:
+    if value is not None and value > datetime.now(KST).date():
+        raise ValueError("purchase_date must not be in the future")
+    return value
 
 
 class YarnCreate(BaseModel):
@@ -11,6 +19,11 @@ class YarnCreate(BaseModel):
     purchase_date: Optional[date] = None
     purchase_site: Optional[str] = Field(None, max_length=100)
     memo: Optional[str] = Field(None, max_length=100)
+    
+    @field_validator("purchase_date")
+    @classmethod
+    def purchase_date_not_future(cls, value):
+        return _check_not_future(value)
 
 
 class YarnUpdate(BaseModel):
@@ -19,6 +32,11 @@ class YarnUpdate(BaseModel):
     purchase_date: Optional[date] = None
     purchase_site: Optional[str] = Field(None, max_length=100)
     memo: Optional[str] = Field(None, max_length=100)
+    
+    @field_validator("purchase_date")
+    @classmethod
+    def purchase_date_not_future(cls, value):
+        return _check_not_future(value)
 
 
 class YarnResponse(BaseModel):
