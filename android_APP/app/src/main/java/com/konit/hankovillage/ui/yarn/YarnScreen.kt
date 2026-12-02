@@ -1,6 +1,5 @@
 package com.konit.hankovillage.ui.yarn
 
-import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
@@ -17,6 +16,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -37,7 +37,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -682,7 +685,10 @@ private fun YarnFormDialog(
     var name by remember { mutableStateOf(initialYarn?.name ?: "") }
     var color by remember { mutableStateOf(initialYarn?.color ?: "") }
     var shop by remember { mutableStateOf(initialYarn?.shop ?: "") }
-    var purchaseDate by remember { mutableStateOf(initialYarn?.purchaseDate ?: "") }
+    var purchaseDateField by remember {
+        val initial = initialYarn?.purchaseDate ?: ""
+        mutableStateOf(TextFieldValue(text = initial, selection = TextRange(initial.length)))
+    }
     var memo by remember { mutableStateOf(initialYarn?.memo ?: "") }
 
     var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
@@ -722,7 +728,10 @@ private fun YarnFormDialog(
         else -> null
     }
 
-    val isDateValid = remember(purchaseDate) { isValidPurchaseDate(purchaseDate) }
+    val purchaseDate = purchaseDateField.text
+    val dateErrorMessage = remember(purchaseDate) { getPurchaseDateError(purchaseDate) }
+    val isDateValid = dateErrorMessage == null
+    val isDateCompleteOrEmpty = purchaseDate.isBlank() || purchaseDate.length == 10
 
     AlertDialog(
         onDismissRequest = handleDismiss,
@@ -810,18 +819,25 @@ private fun YarnFormDialog(
                 )
 
                 OutlinedTextField(
-                    value = purchaseDate,
-                    onValueChange = { if (it.length <= 10) purchaseDate = it },
+                    value = purchaseDateField,
+                    onValueChange = { incoming ->
+                        val formatted = formatPurchaseDateInput(incoming.text)
+                        purchaseDateField = TextFieldValue(
+                            text = formatted,
+                            selection = TextRange(formatted.length)
+                        )
+                    },
                     label = { Text("구매일 (YYYY-MM-DD, 선택)") },
                     supportingText = {
-                        if (!isDateValid) {
-                            Text("오늘 이전 날짜(YYYY-MM-DD)로 입력해 주세요", color = Color.Red)
+                        if (dateErrorMessage != null) {
+                            Text(dateErrorMessage, color = Color.Red)
                         } else {
-                            Text("비워 두거나 오늘 이전 날짜를 입력해 주세요")
+                            Text("숫자 8자리 입력 시 하이픈(-)이 자동 입력됩니다")
                         }
                     },
                     isError = !isDateValid,
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -838,7 +854,7 @@ private fun YarnFormDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (name.isNotBlank() && isDateValid) {
+                    if (name.isNotBlank() && isDateValid && isDateCompleteOrEmpty) {
                         onConfirm(
                             name,
                             color,
@@ -850,7 +866,7 @@ private fun YarnFormDialog(
                         )
                     }
                 },
-                enabled = name.isNotBlank() && isDateValid,
+                enabled = name.isNotBlank() && isDateValid && isDateCompleteOrEmpty,
                 colors = ButtonDefaults.buttonColors(containerColor = PointOrange)
             ) {
                 Text(confirmText, color = Color.White)
@@ -864,19 +880,36 @@ private fun YarnFormDialog(
     )
 }
 
-private fun isValidPurchaseDate(raw: String): Boolean {
+private fun formatPurchaseDateInput(raw: String): String {
+    val digits = raw.filter { it.isDigit() }.take(8)
+    return when {
+        digits.length <= 4 -> digits
+        digits.length <= 6 -> "${digits.substring(0, 4)}-${digits.substring(4)}"
+        else -> "${digits.substring(0, 4)}-${digits.substring(4, 6)}-${digits.substring(6)}"
+    }
+}
+
+private fun getPurchaseDateError(raw: String): String? {
     val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return true
-    if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(trimmed)) return false
+    if (trimmed.isEmpty()) return null
+    if (trimmed.length < 10) return null
+
+    if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(trimmed)) {
+        return "올바른 날짜 형식이 아닙니다"
+    }
 
     return try {
         val formatter = DateTimeFormatter.ofPattern("uuuu-MM-dd")
             .withResolverStyle(ResolverStyle.STRICT)
         val parsedDate = LocalDate.parse(trimmed, formatter)
         val todayKst = LocalDate.now(ZoneId.of("Asia/Seoul"))
-        !parsedDate.isAfter(todayKst)
+        if (parsedDate.isAfter(todayKst)) {
+            "오늘 이전 날짜로 입력해 주세요"
+        } else {
+            null
+        }
     } catch (_: Exception) {
-        false
+        "존재하지 않는 날짜입니다 (월/일을 확인해 주세요)"
     }
 }
 
