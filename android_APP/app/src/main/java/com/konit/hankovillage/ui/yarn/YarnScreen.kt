@@ -61,7 +61,10 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Calendar
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 
 enum class YarnSortOrder(val label: String, val serverSort: String) {
     NEWEST("최신순", "NEWEST"),
@@ -286,7 +289,7 @@ fun YarnScreen(
                         val createRes = resolvedApiService.createYarn(createReq)
                         if (!createRes.isSuccessful || createRes.body() == null) {
                             deleteCroppedImageFile(context, localImageUri)
-                            val msg = if (createRes.code() == 422) "입력값 형식(날짜 YYYY-MM-DD 등)을 확인해 주세요"
+                            val msg = if (createRes.code() == 422) "입력값을 확인해 주세요"
                             else "실 등록에 실패했어요 (${createRes.code()})"
                             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             return@launch
@@ -299,7 +302,6 @@ fun YarnScreen(
                             val part = createImageMultipart(localFile)
                             val imgRes = resolvedApiService.uploadYarnImage(createdYarn.id, part)
                             if (imgRes.isSuccessful && imgRes.body() != null) {
-                                // ImageUploadResponse(image_url, thumbnail_url)만 받아 기존 YarnData에 반영
                                 val uploaded: ImageUploadResponse = imgRes.body()!!
                                 createdYarn = createdYarn.copy(
                                     imageUrl = uploaded.imageUrl ?: createdYarn.imageUrl,
@@ -345,7 +347,7 @@ fun YarnScreen(
                         val patchRes = resolvedApiService.updateYarn(target.id, updateReq)
                         if (!patchRes.isSuccessful || patchRes.body() == null) {
                             deleteCroppedImageFile(context, newLocalImageUri)
-                            val msg = if (patchRes.code() == 422) "입력값 형식(날짜 YYYY-MM-DD 등)을 확인해 주세요"
+                            val msg = if (patchRes.code() == 422) "입력값을 확인해 주세요"
                             else "실 정보 수정에 실패했어요 (${patchRes.code()})"
                             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             return@launch
@@ -358,7 +360,6 @@ fun YarnScreen(
                             val part = createImageMultipart(newLocalFile)
                             val imgRes = resolvedApiService.uploadYarnImage(target.id, part)
                             if (imgRes.isSuccessful && imgRes.body() != null) {
-                                // ImageUploadResponse(image_url, thumbnail_url)만 받아 기존 YarnData에 반영
                                 val uploaded: ImageUploadResponse = imgRes.body()!!
                                 updatedYarn = updatedYarn.copy(
                                     imageUrl = uploaded.imageUrl ?: updatedYarn.imageUrl,
@@ -506,6 +507,7 @@ private fun YarnImageBox(
         }
     }
 }
+
 @Composable
 private fun YarnCardItem(
     yarn: YarnData,
@@ -813,9 +815,9 @@ private fun YarnFormDialog(
                     label = { Text("구매일 (YYYY-MM-DD, 선택)") },
                     supportingText = {
                         if (!isDateValid) {
-                            Text("YYYY-MM-DD 형식의 올바른 날짜를 입력해 주세요", color = Color.Red)
+                            Text("오늘 이전 날짜(YYYY-MM-DD)로 입력해 주세요", color = Color.Red)
                         } else {
-                            Text("예: 2026-11-23")
+                            Text("비워 두거나 오늘 이전 날짜를 입력해 주세요")
                         }
                     },
                     isError = !isDateValid,
@@ -868,18 +870,11 @@ private fun isValidPurchaseDate(raw: String): Boolean {
     if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(trimmed)) return false
 
     return try {
-        val parts = trimmed.split("-")
-        val year = parts[0].toInt()
-        val month = parts[1].toInt()
-        val day = parts[2].toInt()
-        if (month !in 1..12 || day !in 1..31) return false
-
-        val cal = Calendar.getInstance().apply {
-            isLenient = false
-            set(year, month - 1, day)
-        }
-        cal.time
-        true
+        val formatter = DateTimeFormatter.ofPattern("uuuu-MM-dd")
+            .withResolverStyle(ResolverStyle.STRICT)
+        val parsedDate = LocalDate.parse(trimmed, formatter)
+        val todayKst = LocalDate.now(ZoneId.of("Asia/Seoul"))
+        !parsedDate.isAfter(todayKst)
     } catch (_: Exception) {
         false
     }
