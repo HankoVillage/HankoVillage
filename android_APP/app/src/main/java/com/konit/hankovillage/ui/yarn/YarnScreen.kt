@@ -16,12 +16,12 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
@@ -37,13 +37,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import com.konit.hankovillage.network.HankoApiService
 import com.konit.hankovillage.network.RetrofitInstance
 import com.konit.hankovillage.network.SessionManager
@@ -64,10 +62,10 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.ResolverStyle
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 
 enum class YarnSortOrder(val label: String, val serverSort: String) {
     NEWEST("최신순", "NEWEST"),
@@ -435,7 +433,6 @@ private fun YarnImageBox(
     imageSource: Any?,
     contentDescription: String,
     modifier: Modifier = Modifier,
-    fallbackEmoji: String = "🧶",
     fallbackFontSize: Int = 32
 ) {
     val context = LocalContext.current
@@ -474,7 +471,7 @@ private fun YarnImageBox(
                                 BitmapFactory.decodeStream(stream)?.asImageBitmap()
                             }
                         } else {
-                            val parsed = Uri.parse(imageSource)
+                            val parsed = imageSource.toUri()
                             val localFile = if (parsed.scheme == "file" && parsed.path != null) {
                                 File(parsed.path!!)
                             } else {
@@ -506,7 +503,7 @@ private fun YarnImageBox(
         )
     } else {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            Text(fallbackEmoji, fontSize = fallbackFontSize.sp)
+            Text("🧶", fontSize = fallbackFontSize.sp)
         }
     }
 }
@@ -540,7 +537,6 @@ private fun YarnCardItem(
                     imageSource = displayImage,
                     contentDescription = yarn.name,
                     modifier = Modifier.fillMaxSize(),
-                    fallbackEmoji = "🧶",
                     fallbackFontSize = 32
                 )
             }
@@ -630,7 +626,6 @@ private fun YarnDetailContent(
                 imageSource = yarn.imageUrl,
                 contentDescription = yarn.name,
                 modifier = Modifier.fillMaxSize(),
-                fallbackEmoji = "🧶",
                 fallbackFontSize = 56
             )
         }
@@ -664,6 +659,7 @@ private fun DetailRow(label: String, value: String) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun YarnFormDialog(
     initialYarn: YarnData?,
@@ -685,11 +681,10 @@ private fun YarnFormDialog(
     var name by remember { mutableStateOf(initialYarn?.name ?: "") }
     var color by remember { mutableStateOf(initialYarn?.color ?: "") }
     var shop by remember { mutableStateOf(initialYarn?.shop ?: "") }
-    var purchaseDateField by remember {
-        val initial = initialYarn?.purchaseDate ?: ""
-        mutableStateOf(TextFieldValue(text = initial, selection = TextRange(initial.length)))
-    }
+    var purchaseDate by remember { mutableStateOf(initialYarn?.purchaseDate ?: "") }
     var memo by remember { mutableStateOf(initialYarn?.memo ?: "") }
+
+    var showDatePicker by remember { mutableStateOf(false) }
 
     var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
     var selectedCroppedUri by remember { mutableStateOf<String?>(null) }
@@ -728,11 +723,6 @@ private fun YarnFormDialog(
         else -> null
     }
 
-    val purchaseDate = purchaseDateField.text
-    val dateErrorMessage = remember(purchaseDate) { getPurchaseDateError(purchaseDate) }
-    val isDateValid = dateErrorMessage == null
-    val isDateCompleteOrEmpty = purchaseDate.isBlank() || purchaseDate.length == 10
-
     AlertDialog(
         onDismissRequest = handleDismiss,
         title = { Text(titleText, fontWeight = FontWeight.Bold) },
@@ -761,7 +751,6 @@ private fun YarnFormDialog(
                                 imageSource = previewModel,
                                 contentDescription = "라벨 사진",
                                 modifier = Modifier.fillMaxSize(),
-                                fallbackEmoji = "🧶",
                                 fallbackFontSize = 24
                             )
                         } else {
@@ -818,28 +807,45 @@ private fun YarnFormDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                OutlinedTextField(
-                    value = purchaseDateField,
-                    onValueChange = { incoming ->
-                        val formatted = formatPurchaseDateInput(incoming.text)
-                        purchaseDateField = TextFieldValue(
-                            text = formatted,
-                            selection = TextRange(formatted.length)
-                        )
-                    },
-                    label = { Text("구매일 (YYYY-MM-DD, 선택)") },
-                    supportingText = {
-                        if (dateErrorMessage != null) {
-                            Text(dateErrorMessage, color = Color.Red)
-                        } else {
-                            Text("숫자 8자리 입력 시 하이픈(-)이 자동 입력됩니다")
-                        }
-                    },
-                    isError = !isDateValid,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = purchaseDate,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("구매일 (선택)") },
+                        placeholder = { Text("달력에서 날짜 선택") },
+                        supportingText = { Text("오늘 날짜까지만 선택할 수 있습니다") },
+                        trailingIcon = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (purchaseDate.isNotEmpty()) {
+                                    IconButton(onClick = { purchaseDate = "" }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "구매일 지우기",
+                                            tint = Color.Gray
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = { showDatePicker = true }) {
+                                    Icon(
+                                        imageVector = Icons.Default.DateRange,
+                                        contentDescription = "달력 열기",
+                                        tint = PointOrange
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .padding(end = if (purchaseDate.isNotEmpty()) 88.dp else 48.dp)
+                            .clickable { showDatePicker = true }
+                    )
+                }
 
                 OutlinedTextField(
                     value = memo,
@@ -854,7 +860,7 @@ private fun YarnFormDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (name.isNotBlank() && isDateValid && isDateCompleteOrEmpty) {
+                    if (name.isNotBlank()) {
                         onConfirm(
                             name,
                             color,
@@ -866,7 +872,7 @@ private fun YarnFormDialog(
                         )
                     }
                 },
-                enabled = name.isNotBlank() && isDateValid && isDateCompleteOrEmpty,
+                enabled = name.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = PointOrange)
             ) {
                 Text(confirmText, color = Color.White)
@@ -878,45 +884,96 @@ private fun YarnFormDialog(
             }
         }
     )
-}
 
-private fun formatPurchaseDateInput(raw: String): String {
-    val digits = raw.filter { it.isDigit() }.take(8)
-    return when {
-        digits.length <= 4 -> digits
-        digits.length <= 6 -> "${digits.substring(0, 4)}-${digits.substring(4)}"
-        else -> "${digits.substring(0, 4)}-${digits.substring(4, 6)}-${digits.substring(6)}"
-    }
-}
+    if (showDatePicker) {
+        val kstTimeZone = remember { TimeZone.getTimeZone("Asia/Seoul") }
+        val utcTimeZone = remember { TimeZone.getTimeZone("UTC") }
 
-private fun getPurchaseDateError(raw: String): String? {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return null
-    if (trimmed.length < 10) return null
-
-    if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(trimmed)) {
-        return "올바른 날짜 형식이 아닙니다"
-    }
-
-    return try {
-        val formatter = DateTimeFormatter.ofPattern("uuuu-MM-dd")
-            .withResolverStyle(ResolverStyle.STRICT)
-        val parsedDate = LocalDate.parse(trimmed, formatter)
-        val todayKst = LocalDate.now(ZoneId.of("Asia/Seoul"))
-        if (parsedDate.isAfter(todayKst)) {
-            "오늘 이전 날짜로 입력해 주세요"
-        } else {
-            null
+        val todayKstCal = remember {
+            Calendar.getInstance(kstTimeZone)
         }
-    } catch (_: Exception) {
-        "존재하지 않는 날짜입니다 (월/일을 확인해 주세요)"
+        val todayYear = todayKstCal.get(Calendar.YEAR)
+        val todayMonth = todayKstCal.get(Calendar.MONTH)
+        val todayDay = todayKstCal.get(Calendar.DAY_OF_MONTH)
+
+        val initialSelectedMillis = remember(purchaseDate) {
+            try {
+                if (purchaseDate.isNotBlank()) {
+                    val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                        timeZone = utcTimeZone
+                        isLenient = false
+                    }
+                    sdf.parse(purchaseDate)?.time
+                } else null
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initialSelectedMillis,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                    val pickedCal = Calendar.getInstance(utcTimeZone).apply {
+                        timeInMillis = utcTimeMillis
+                    }
+                    val pYear = pickedCal.get(Calendar.YEAR)
+                    val pMonth = pickedCal.get(Calendar.MONTH)
+                    val pDay = pickedCal.get(Calendar.DAY_OF_MONTH)
+
+                    return when {
+                        pYear != todayYear -> pYear < todayYear
+                        pMonth != todayMonth -> pMonth < todayMonth
+                        else -> pDay <= todayDay
+                    }
+                }
+
+                override fun isSelectableYear(year: Int): Boolean {
+                    return year <= todayYear
+                }
+            }
+        )
+
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val millis = datePickerState.selectedDateMillis
+                        if (millis != null) {
+                            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                                timeZone = utcTimeZone
+                            }
+                            purchaseDate = sdf.format(millis)
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("확인", color = PointOrange, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("취소", color = Color.Gray)
+                }
+            }
+        ) {
+            DatePicker(
+                state = datePickerState,
+                colors = DatePickerDefaults.colors(
+                    selectedDayContainerColor = PointOrange,
+                    todayDateBorderColor = PointOrange,
+                    todayContentColor = PointOrange
+                )
+            )
+        }
     }
 }
 
 private fun uriStringToLocalFile(uriString: String?): File? {
     if (uriString.isNullOrBlank()) return null
     return try {
-        val parsed = Uri.parse(uriString)
+        val parsed = uriString.toUri()
         if (parsed.scheme == "file" && parsed.path != null) {
             File(parsed.path!!)
         } else {
