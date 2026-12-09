@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import com.google.gson.GsonBuilder
 import com.konit.hankovillage.network.HankoApiService
 import com.konit.hankovillage.network.RetrofitInstance
 import com.konit.hankovillage.network.SessionManager
@@ -56,9 +57,11 @@ import com.konit.hankovillage.ui.util.deleteCroppedImageFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -338,14 +341,19 @@ fun YarnScreen(
             onConfirm = { name, color, shop, purchaseDate, memo, newLocalImageUri, removeExistingImage ->
                 coroutineScope.launch {
                     try {
-                        val updateReq = YarnUpdateRequest(
-                            name = name.trim().take(50),
-                            color = color.trim().take(30).ifBlank { null },
-                            purchaseSite = shop.trim().take(100).ifBlank { null },
-                            purchaseDate = purchaseDate.trim().ifBlank { null },
-                            memo = memo.trim().take(100).ifBlank { null }
+                        val patchGson = GsonBuilder().serializeNulls().create()
+                        val payload = mapOf(
+                            "name" to name.trim().take(50),
+                            "color" to color.trim().take(30).ifBlank { null },
+                            "purchase_site" to shop.trim().take(100).ifBlank { null },
+                            "purchase_date" to purchaseDate.trim().ifBlank { null },
+                            "memo" to memo.trim().take(100).ifBlank { null }
                         )
-                        val patchRes = resolvedApiService.updateYarn(target.id, updateReq)
+                        val requestBody = patchGson.toJson(payload)
+                            .toRequestBody("application/json; charset=utf-8".toMediaType())
+
+                        val patchRes = resolvedApiService.updateYarn(target.id, requestBody)
+
                         if (!patchRes.isSuccessful || patchRes.body() == null) {
                             deleteCroppedImageFile(context, newLocalImageUri)
                             val msg = if (patchRes.code() == 422) "입력값을 확인해 주세요"
