@@ -1,5 +1,3 @@
-
-
 package com.konit.hankovillage
 
 import android.util.Log
