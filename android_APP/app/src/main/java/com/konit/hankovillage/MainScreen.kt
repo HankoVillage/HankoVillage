@@ -1,3 +1,5 @@
+
+
 package com.konit.hankovillage
 
 import android.util.Log
@@ -28,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -71,6 +74,10 @@ import com.konit.hankovillage.ui.profile.UserProfileData
 import com.konit.hankovillage.ui.yarn.YarnData
 import com.konit.hankovillage.ui.yarn.YarnScreen
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 sealed class BottomNavItem(val title: String, val route: String) {
@@ -129,6 +136,27 @@ fun MainScreen() {
 
     var selectedProject by rememberSaveable(stateSaver = ProjectDataSaver) {
         mutableStateOf<ProjectData?>(null)
+    }
+    var counterDebounceJob by remember { mutableStateOf<Job?>(null) }
+    var pendingCounterProject by remember { mutableStateOf<ProjectData?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val unsaved = pendingCounterProject
+            if (unsaved != null && currentUserSession != null) {
+                counterDebounceJob?.cancel()
+                pendingCounterProject = null
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        apiService.updateProjectCounter(
+                            projectId = unsaved.id,
+                            request = ProjectCounterUpdateRequest(currentRow = unsaved.currentRows)
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
     }
 
     fun clearUserSessionData() {
@@ -361,23 +389,39 @@ fun MainScreen() {
                     CounterScreen(
                         project = selectedProject!!,
                         yarnList = yarnList,
-                        onBackClick = { selectedProject = null },
+                        onBackClick = {
+                            val unsaved = pendingCounterProject
+                            if (unsaved != null && isLoggedIn) {
+                                counterDebounceJob?.cancel()
+                                pendingCounterProject = null
+                                coroutineScope.launch {
+                                    try {
+                                        apiService.updateProjectCounter(
+                                            projectId = unsaved.id,
+                                            request = ProjectCounterUpdateRequest(currentRow = unsaved.currentRows)
+                                        )
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            }
+                            selectedProject = null
+                        },
                         onSaveProject = { savedProject ->
                             val index = projectList.indexOfFirst { it.id == savedProject.id }
-                            if (index != -1) {
-                                projectList[index] = savedProject
-                            } else {
-                                projectList.add(0, savedProject)
-                            }
+                            if (index != -1) projectList[index] = savedProject
                             selectedProject = savedProject
 
                             if (isLoggedIn) {
-                                coroutineScope.launch {
+                                pendingCounterProject = savedProject
+                                counterDebounceJob?.cancel()
+                                counterDebounceJob = coroutineScope.launch {
+                                    delay(300L)
                                     try {
                                         apiService.updateProjectCounter(
                                             projectId = savedProject.id,
                                             request = ProjectCounterUpdateRequest(currentRow = savedProject.currentRows)
                                         )
+                                        pendingCounterProject = null
                                     } catch (e: Exception) {
                                         Toast.makeText(context, "단수 저장 실패: ${e.message}", Toast.LENGTH_SHORT).show()
                                     }
