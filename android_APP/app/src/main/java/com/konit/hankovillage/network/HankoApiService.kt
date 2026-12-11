@@ -130,12 +130,6 @@ interface HankoApiService {
     @GET("yarns/{id}")
     suspend fun getYarnDetail(@Path("id") yarnId: Long): Response<YarnData>
 
-    // 4. 실 정보 수정
-    @PATCH("yarns/{id}")
-    suspend fun updateYarn(
-        @Path("id") yarnId: Long,
-        @Body request: YarnUpdateRequest
-    ): Response<YarnData>
 
     // 5. 실 삭제
     @DELETE("yarns/{id}")
