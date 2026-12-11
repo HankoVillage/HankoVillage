@@ -70,11 +70,25 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 
+/**
+ * 실 보관소 목록 정렬 기준 정의
+ *
+ * @property label 화면 표시용 정렬 이름
+ * @property serverSort API 요청 시 전달할 정렬 파라미터
+ */
 enum class YarnSortOrder(val label: String, val serverSort: String) {
     NEWEST("최신순", "NEWEST"),
     NAME("이름순", "NAME")
 }
 
+/**
+ * 보유 중인 실 목록 조회, 검색, 등록/수정/삭제를 관리하는 실 보관소 화면 컴포저블
+ *
+ * @param yarnList 실 보관소 목록 상태 리스트
+ * @param projectList 실 삭제 시 연결 해제를 동기화할 프로젝트 목록
+ * @param isLoggedIn 사용자 로그인 상태 여부
+ * @param apiService API 통신 서비스 인스턴스
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun YarnScreen(
@@ -92,6 +106,7 @@ fun YarnScreen(
     var searchQuery by remember { mutableStateOf("") }
     var sortOrder by remember { mutableStateOf(YarnSortOrder.NEWEST) }
     var isLoading by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     var selectedYarn by remember { mutableStateOf<YarnData?>(null) }
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
@@ -279,8 +294,13 @@ fun YarnScreen(
             initialYarn = null,
             titleText = "새 실 등록",
             confirmText = "등록하기",
-            onDismiss = { showAddDialog = false },
+            isSubmitting = isSubmitting,
+            onDismiss = {
+                if (!isSubmitting) showAddDialog = false
+            },
             onConfirm = { name, color, shop, purchaseDate, memo, localImageUri, _ ->
+                if (isSubmitting) return@YarnFormDialog
+                isSubmitting = true
                 coroutineScope.launch {
                     try {
                         val createReq = YarnCreateRequest(
@@ -325,6 +345,8 @@ fun YarnScreen(
                     } catch (_: Exception) {
                         deleteCroppedImageFile(context, localImageUri)
                         Toast.makeText(context, "네트워크 연결을 확인해 주세요", Toast.LENGTH_SHORT).show()
+                    } finally {
+                        isSubmitting = false
                     }
                 }
             }
@@ -337,10 +359,16 @@ fun YarnScreen(
             initialYarn = target,
             titleText = "실 정보 수정",
             confirmText = "수정 완료",
-            onDismiss = { yarnToEdit = null },
+            isSubmitting = isSubmitting,
+            onDismiss = {
+                if (!isSubmitting) yarnToEdit = null
+            },
             onConfirm = { name, color, shop, purchaseDate, memo, newLocalImageUri, removeExistingImage ->
+                if (isSubmitting) return@YarnFormDialog
+                isSubmitting = true
                 coroutineScope.launch {
                     try {
+                        // null 필드를 명시적으로 직렬화하여 서버에서 기존 값을 비울 수 있도록 처리
                         val patchGson = GsonBuilder().serializeNulls().create()
                         val payload = mapOf(
                             "name" to name.trim().take(50),
@@ -353,7 +381,6 @@ fun YarnScreen(
                             .toRequestBody("application/json; charset=utf-8".toMediaType())
 
                         val patchRes = resolvedApiService.updateYarn(target.id, requestBody)
-
                         if (!patchRes.isSuccessful || patchRes.body() == null) {
                             deleteCroppedImageFile(context, newLocalImageUri)
                             val msg = if (patchRes.code() == 422) "입력값을 확인해 주세요"
@@ -399,6 +426,8 @@ fun YarnScreen(
                     } catch (_: Exception) {
                         deleteCroppedImageFile(context, newLocalImageUri)
                         Toast.makeText(context, "네트워크 연결을 확인해 주세요", Toast.LENGTH_SHORT).show()
+                    } finally {
+                        isSubmitting = false
                     }
                 }
             }
@@ -436,6 +465,9 @@ fun YarnScreen(
 
 private const val BASE_IMAGE_HOST = "https://api.hankovillage.com"
 
+/**
+ * 로컬 파일, Content URI, 또는 인증 헤더가 필요한 서버 URL 이미지를 로드해 표시하는 컴포저블
+ */
 @Composable
 private fun YarnImageBox(
     imageSource: Any?,
@@ -511,11 +543,14 @@ private fun YarnImageBox(
         )
     } else {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            Text("🧶", fontSize = fallbackFontSize.sp)
+            Text("실", fontSize = (fallbackFontSize / 2).sp, color = Color.Gray)
         }
     }
 }
 
+/**
+ * 실 보관소 그리드 내 개별 실 항목 카드 컴포저블
+ */
 @Composable
 private fun YarnCardItem(
     yarn: YarnData,
@@ -585,6 +620,9 @@ private fun YarnCardItem(
     }
 }
 
+/**
+ * 선택한 실의 상세 정보를 표시하는 화면 컴포저블
+ */
 @Composable
 private fun YarnDetailContent(
     yarn: YarnData,
@@ -667,12 +705,16 @@ private fun DetailRow(label: String, value: String) {
     }
 }
 
+/**
+ * 실 신규 등록 및 기존 정보 수정을 위한 입력 다이얼로그
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun YarnFormDialog(
     initialYarn: YarnData?,
     titleText: String,
     confirmText: String,
+    isSubmitting: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (
         name: String,
@@ -868,7 +910,7 @@ private fun YarnFormDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (name.isNotBlank()) {
+                    if (name.isNotBlank() && !isSubmitting) {
                         onConfirm(
                             name,
                             color,
@@ -880,14 +922,20 @@ private fun YarnFormDialog(
                         )
                     }
                 },
-                enabled = name.isNotBlank(),
+                enabled = name.isNotBlank() && !isSubmitting,
                 colors = ButtonDefaults.buttonColors(containerColor = PointOrange)
             ) {
-                Text(confirmText, color = Color.White)
+                Text(
+                    text = if (isSubmitting) "저장 중..." else confirmText,
+                    color = Color.White
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = handleDismiss) {
+            TextButton(
+                onClick = handleDismiss,
+                enabled = !isSubmitting
+            ) {
                 Text("취소", color = Color.Gray)
             }
         }
@@ -918,6 +966,7 @@ private fun YarnFormDialog(
             }
         }
 
+        // KST 기준 오늘 날짜를 상한선으로 지정해 미래 날짜 선택 차단
         val datePickerState = rememberDatePickerState(
             initialSelectedDateMillis = initialSelectedMillis,
             selectableDates = object : SelectableDates {
