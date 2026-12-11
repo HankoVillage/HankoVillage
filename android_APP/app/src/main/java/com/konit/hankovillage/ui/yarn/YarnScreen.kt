@@ -1,6 +1,5 @@
 package com.konit.hankovillage.ui.yarn
 
-import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
@@ -22,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
@@ -41,6 +41,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
+import com.google.gson.GsonBuilder
 import com.konit.hankovillage.network.HankoApiService
 import com.konit.hankovillage.network.RetrofitInstance
 import com.konit.hankovillage.network.SessionManager
@@ -55,19 +57,38 @@ import com.konit.hankovillage.ui.util.deleteCroppedImageFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 
+/**
+ * 실 보관소 목록 정렬 기준 정의
+ *
+ * @property label 화면 표시용 정렬 이름
+ * @property serverSort API 요청 시 전달할 정렬 파라미터
+ */
 enum class YarnSortOrder(val label: String, val serverSort: String) {
     NEWEST("최신순", "NEWEST"),
     NAME("이름순", "NAME")
 }
 
+/**
+ * 보유 중인 실 목록 조회, 검색, 등록/수정/삭제를 관리하는 실 보관소 화면 컴포저블
+ *
+ * @param yarnList 실 보관소 목록 상태 리스트
+ * @param projectList 실 삭제 시 연결 해제를 동기화할 프로젝트 목록
+ * @param isLoggedIn 사용자 로그인 상태 여부
+ * @param apiService API 통신 서비스 인스턴스
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun YarnScreen(
@@ -85,6 +106,7 @@ fun YarnScreen(
     var searchQuery by remember { mutableStateOf("") }
     var sortOrder by remember { mutableStateOf(YarnSortOrder.NEWEST) }
     var isLoading by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     var selectedYarn by remember { mutableStateOf<YarnData?>(null) }
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
@@ -272,8 +294,13 @@ fun YarnScreen(
             initialYarn = null,
             titleText = "새 실 등록",
             confirmText = "등록하기",
-            onDismiss = { showAddDialog = false },
+            isSubmitting = isSubmitting,
+            onDismiss = {
+                if (!isSubmitting) showAddDialog = false
+            },
             onConfirm = { name, color, shop, purchaseDate, memo, localImageUri, _ ->
+                if (isSubmitting) return@YarnFormDialog
+                isSubmitting = true
                 coroutineScope.launch {
                     try {
                         val createReq = YarnCreateRequest(
@@ -286,7 +313,7 @@ fun YarnScreen(
                         val createRes = resolvedApiService.createYarn(createReq)
                         if (!createRes.isSuccessful || createRes.body() == null) {
                             deleteCroppedImageFile(context, localImageUri)
-                            val msg = if (createRes.code() == 422) "입력값 형식(날짜 YYYY-MM-DD 등)을 확인해 주세요"
+                            val msg = if (createRes.code() == 422) "입력값을 확인해 주세요"
                             else "실 등록에 실패했어요 (${createRes.code()})"
                             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             return@launch
@@ -299,7 +326,6 @@ fun YarnScreen(
                             val part = createImageMultipart(localFile)
                             val imgRes = resolvedApiService.uploadYarnImage(createdYarn.id, part)
                             if (imgRes.isSuccessful && imgRes.body() != null) {
-                                // ImageUploadResponse(image_url, thumbnail_url)만 받아 기존 YarnData에 반영
                                 val uploaded: ImageUploadResponse = imgRes.body()!!
                                 createdYarn = createdYarn.copy(
                                     imageUrl = uploaded.imageUrl ?: createdYarn.imageUrl,
@@ -319,6 +345,8 @@ fun YarnScreen(
                     } catch (_: Exception) {
                         deleteCroppedImageFile(context, localImageUri)
                         Toast.makeText(context, "네트워크 연결을 확인해 주세요", Toast.LENGTH_SHORT).show()
+                    } finally {
+                        isSubmitting = false
                     }
                 }
             }
@@ -331,21 +359,31 @@ fun YarnScreen(
             initialYarn = target,
             titleText = "실 정보 수정",
             confirmText = "수정 완료",
-            onDismiss = { yarnToEdit = null },
+            isSubmitting = isSubmitting,
+            onDismiss = {
+                if (!isSubmitting) yarnToEdit = null
+            },
             onConfirm = { name, color, shop, purchaseDate, memo, newLocalImageUri, removeExistingImage ->
+                if (isSubmitting) return@YarnFormDialog
+                isSubmitting = true
                 coroutineScope.launch {
                     try {
-                        val updateReq = YarnUpdateRequest(
-                            name = name.trim().take(50),
-                            color = color.trim().take(30).ifBlank { null },
-                            purchaseSite = shop.trim().take(100).ifBlank { null },
-                            purchaseDate = purchaseDate.trim().ifBlank { null },
-                            memo = memo.trim().take(100).ifBlank { null }
+                        // null 필드를 명시적으로 직렬화하여 서버에서 기존 값을 비울 수 있도록 처리
+                        val patchGson = GsonBuilder().serializeNulls().create()
+                        val payload = mapOf(
+                            "name" to name.trim().take(50),
+                            "color" to color.trim().take(30).ifBlank { null },
+                            "purchase_site" to shop.trim().take(100).ifBlank { null },
+                            "purchase_date" to purchaseDate.trim().ifBlank { null },
+                            "memo" to memo.trim().take(100).ifBlank { null }
                         )
-                        val patchRes = resolvedApiService.updateYarn(target.id, updateReq)
+                        val requestBody = patchGson.toJson(payload)
+                            .toRequestBody("application/json; charset=utf-8".toMediaType())
+
+                        val patchRes = resolvedApiService.updateYarn(target.id, requestBody)
                         if (!patchRes.isSuccessful || patchRes.body() == null) {
                             deleteCroppedImageFile(context, newLocalImageUri)
-                            val msg = if (patchRes.code() == 422) "입력값 형식(날짜 YYYY-MM-DD 등)을 확인해 주세요"
+                            val msg = if (patchRes.code() == 422) "입력값을 확인해 주세요"
                             else "실 정보 수정에 실패했어요 (${patchRes.code()})"
                             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             return@launch
@@ -358,7 +396,6 @@ fun YarnScreen(
                             val part = createImageMultipart(newLocalFile)
                             val imgRes = resolvedApiService.uploadYarnImage(target.id, part)
                             if (imgRes.isSuccessful && imgRes.body() != null) {
-                                // ImageUploadResponse(image_url, thumbnail_url)만 받아 기존 YarnData에 반영
                                 val uploaded: ImageUploadResponse = imgRes.body()!!
                                 updatedYarn = updatedYarn.copy(
                                     imageUrl = uploaded.imageUrl ?: updatedYarn.imageUrl,
@@ -389,6 +426,8 @@ fun YarnScreen(
                     } catch (_: Exception) {
                         deleteCroppedImageFile(context, newLocalImageUri)
                         Toast.makeText(context, "네트워크 연결을 확인해 주세요", Toast.LENGTH_SHORT).show()
+                    } finally {
+                        isSubmitting = false
                     }
                 }
             }
@@ -426,12 +465,14 @@ fun YarnScreen(
 
 private const val BASE_IMAGE_HOST = "https://api.hankovillage.com"
 
+/**
+ * 로컬 파일, Content URI, 또는 인증 헤더가 필요한 서버 URL 이미지를 로드해 표시하는 컴포저블
+ */
 @Composable
 private fun YarnImageBox(
     imageSource: Any?,
     contentDescription: String,
     modifier: Modifier = Modifier,
-    fallbackEmoji: String = "🧶",
     fallbackFontSize: Int = 32
 ) {
     val context = LocalContext.current
@@ -470,7 +511,7 @@ private fun YarnImageBox(
                                 BitmapFactory.decodeStream(stream)?.asImageBitmap()
                             }
                         } else {
-                            val parsed = Uri.parse(imageSource)
+                            val parsed = imageSource.toUri()
                             val localFile = if (parsed.scheme == "file" && parsed.path != null) {
                                 File(parsed.path!!)
                             } else {
@@ -502,10 +543,14 @@ private fun YarnImageBox(
         )
     } else {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            Text(fallbackEmoji, fontSize = fallbackFontSize.sp)
+            Text("실", fontSize = (fallbackFontSize / 2).sp, color = Color.Gray)
         }
     }
 }
+
+/**
+ * 실 보관소 그리드 내 개별 실 항목 카드 컴포저블
+ */
 @Composable
 private fun YarnCardItem(
     yarn: YarnData,
@@ -535,7 +580,6 @@ private fun YarnCardItem(
                     imageSource = displayImage,
                     contentDescription = yarn.name,
                     modifier = Modifier.fillMaxSize(),
-                    fallbackEmoji = "🧶",
                     fallbackFontSize = 32
                 )
             }
@@ -576,6 +620,9 @@ private fun YarnCardItem(
     }
 }
 
+/**
+ * 선택한 실의 상세 정보를 표시하는 화면 컴포저블
+ */
 @Composable
 private fun YarnDetailContent(
     yarn: YarnData,
@@ -625,7 +672,6 @@ private fun YarnDetailContent(
                 imageSource = yarn.imageUrl,
                 contentDescription = yarn.name,
                 modifier = Modifier.fillMaxSize(),
-                fallbackEmoji = "🧶",
                 fallbackFontSize = 56
             )
         }
@@ -659,11 +705,16 @@ private fun DetailRow(label: String, value: String) {
     }
 }
 
+/**
+ * 실 신규 등록 및 기존 정보 수정을 위한 입력 다이얼로그
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun YarnFormDialog(
     initialYarn: YarnData?,
     titleText: String,
     confirmText: String,
+    isSubmitting: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (
         name: String,
@@ -682,6 +733,8 @@ private fun YarnFormDialog(
     var shop by remember { mutableStateOf(initialYarn?.shop ?: "") }
     var purchaseDate by remember { mutableStateOf(initialYarn?.purchaseDate ?: "") }
     var memo by remember { mutableStateOf(initialYarn?.memo ?: "") }
+
+    var showDatePicker by remember { mutableStateOf(false) }
 
     var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
     var selectedCroppedUri by remember { mutableStateOf<String?>(null) }
@@ -720,8 +773,6 @@ private fun YarnFormDialog(
         else -> null
     }
 
-    val isDateValid = remember(purchaseDate) { isValidPurchaseDate(purchaseDate) }
-
     AlertDialog(
         onDismissRequest = handleDismiss,
         title = { Text(titleText, fontWeight = FontWeight.Bold) },
@@ -750,7 +801,6 @@ private fun YarnFormDialog(
                                 imageSource = previewModel,
                                 contentDescription = "라벨 사진",
                                 modifier = Modifier.fillMaxSize(),
-                                fallbackEmoji = "🧶",
                                 fallbackFontSize = 24
                             )
                         } else {
@@ -807,21 +857,45 @@ private fun YarnFormDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                OutlinedTextField(
-                    value = purchaseDate,
-                    onValueChange = { if (it.length <= 10) purchaseDate = it },
-                    label = { Text("구매일 (YYYY-MM-DD, 선택)") },
-                    supportingText = {
-                        if (!isDateValid) {
-                            Text("YYYY-MM-DD 형식의 올바른 날짜를 입력해 주세요", color = Color.Red)
-                        } else {
-                            Text("예: 2026-11-23")
-                        }
-                    },
-                    isError = !isDateValid,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = purchaseDate,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("구매일 (선택)") },
+                        placeholder = { Text("달력에서 날짜 선택") },
+                        supportingText = { Text("오늘 날짜까지만 선택할 수 있습니다") },
+                        trailingIcon = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (purchaseDate.isNotEmpty()) {
+                                    IconButton(onClick = { purchaseDate = "" }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "구매일 지우기",
+                                            tint = Color.Gray
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = { showDatePicker = true }) {
+                                    Icon(
+                                        imageVector = Icons.Default.DateRange,
+                                        contentDescription = "달력 열기",
+                                        tint = PointOrange
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .padding(end = if (purchaseDate.isNotEmpty()) 88.dp else 48.dp)
+                            .clickable { showDatePicker = true }
+                    )
+                }
 
                 OutlinedTextField(
                     value = memo,
@@ -836,7 +910,7 @@ private fun YarnFormDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (name.isNotBlank() && isDateValid) {
+                    if (name.isNotBlank() && !isSubmitting) {
                         onConfirm(
                             name,
                             color,
@@ -848,47 +922,115 @@ private fun YarnFormDialog(
                         )
                     }
                 },
-                enabled = name.isNotBlank() && isDateValid,
+                enabled = name.isNotBlank() && !isSubmitting,
                 colors = ButtonDefaults.buttonColors(containerColor = PointOrange)
             ) {
-                Text(confirmText, color = Color.White)
+                Text(
+                    text = if (isSubmitting) "저장 중..." else confirmText,
+                    color = Color.White
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = handleDismiss) {
+            TextButton(
+                onClick = handleDismiss,
+                enabled = !isSubmitting
+            ) {
                 Text("취소", color = Color.Gray)
             }
         }
     )
-}
 
-private fun isValidPurchaseDate(raw: String): Boolean {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return true
-    if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(trimmed)) return false
+    if (showDatePicker) {
+        val kstTimeZone = remember { TimeZone.getTimeZone("Asia/Seoul") }
+        val utcTimeZone = remember { TimeZone.getTimeZone("UTC") }
 
-    return try {
-        val parts = trimmed.split("-")
-        val year = parts[0].toInt()
-        val month = parts[1].toInt()
-        val day = parts[2].toInt()
-        if (month !in 1..12 || day !in 1..31) return false
-
-        val cal = Calendar.getInstance().apply {
-            isLenient = false
-            set(year, month - 1, day)
+        val todayKstCal = remember {
+            Calendar.getInstance(kstTimeZone)
         }
-        cal.time
-        true
-    } catch (_: Exception) {
-        false
+        val todayYear = todayKstCal.get(Calendar.YEAR)
+        val todayMonth = todayKstCal.get(Calendar.MONTH)
+        val todayDay = todayKstCal.get(Calendar.DAY_OF_MONTH)
+
+        val initialSelectedMillis = remember(purchaseDate) {
+            try {
+                if (purchaseDate.isNotBlank()) {
+                    val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                        timeZone = utcTimeZone
+                        isLenient = false
+                    }
+                    sdf.parse(purchaseDate)?.time
+                } else null
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        // KST 기준 오늘 날짜를 상한선으로 지정해 미래 날짜 선택 차단
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initialSelectedMillis,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                    val pickedCal = Calendar.getInstance(utcTimeZone).apply {
+                        timeInMillis = utcTimeMillis
+                    }
+                    val pYear = pickedCal.get(Calendar.YEAR)
+                    val pMonth = pickedCal.get(Calendar.MONTH)
+                    val pDay = pickedCal.get(Calendar.DAY_OF_MONTH)
+
+                    return when {
+                        pYear != todayYear -> pYear < todayYear
+                        pMonth != todayMonth -> pMonth < todayMonth
+                        else -> pDay <= todayDay
+                    }
+                }
+
+                override fun isSelectableYear(year: Int): Boolean {
+                    return year <= todayYear
+                }
+            }
+        )
+
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val millis = datePickerState.selectedDateMillis
+                        if (millis != null) {
+                            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                                timeZone = utcTimeZone
+                            }
+                            purchaseDate = sdf.format(millis)
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("확인", color = PointOrange, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("취소", color = Color.Gray)
+                }
+            }
+        ) {
+            DatePicker(
+                state = datePickerState,
+                colors = DatePickerDefaults.colors(
+                    selectedDayContainerColor = PointOrange,
+                    todayDateBorderColor = PointOrange,
+                    todayContentColor = PointOrange
+                )
+            )
+        }
     }
 }
 
 private fun uriStringToLocalFile(uriString: String?): File? {
     if (uriString.isNullOrBlank()) return null
     return try {
-        val parsed = Uri.parse(uriString)
+        val parsed = uriString.toUri()
         if (parsed.scheme == "file" && parsed.path != null) {
             File(parsed.path!!)
         } else {
