@@ -368,8 +368,6 @@ fun YarnScreen(
                 isSubmitting = true
                 coroutineScope.launch {
                     try {
-                        // null 필드를 명시적으로 직렬화하여 서버에서 기존 값을 비울 수 있도록 처리
-                        val patchGson = GsonBuilder().serializeNulls().create()
                         val payload = mapOf(
                             "name" to name.trim().take(50),
                             "color" to color.trim().take(30).ifBlank { null },
@@ -377,7 +375,7 @@ fun YarnScreen(
                             "purchase_date" to purchaseDate.trim().ifBlank { null },
                             "memo" to memo.trim().take(100).ifBlank { null }
                         )
-                        val requestBody = patchGson.toJson(payload)
+                        val requestBody = RetrofitInstance.serializeNullsGson.toJson(payload)
                             .toRequestBody("application/json; charset=utf-8".toMediaType())
 
                         val patchRes = resolvedApiService.updateYarn(target.id, requestBody)

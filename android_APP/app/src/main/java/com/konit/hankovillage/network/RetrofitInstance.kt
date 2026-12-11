@@ -15,6 +15,11 @@ object RetrofitInstance {
         .setLenient()
         .create()
 
+    val serializeNullsGson = GsonBuilder()
+        .setLenient()
+        .serializeNulls()
+        .create()
+
     private var okHttpClient: OkHttpClient? = null
 
     @Synchronized
