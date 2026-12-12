@@ -61,6 +61,7 @@ import com.konit.hankovillage.ui.community.CommunityCategory
 import com.konit.hankovillage.ui.community.CommunityScreen
 import com.konit.hankovillage.ui.community.PostData
 import com.konit.hankovillage.ui.counter.CounterScreen
+import com.konit.hankovillage.ui.counter.PendingCounterStorage
 import com.konit.hankovillage.ui.counter.ProjectCounterUpdateRequest
 import com.konit.hankovillage.ui.counter.ProjectData
 import com.konit.hankovillage.ui.counter.ProjectDataSaver
@@ -138,22 +139,28 @@ fun MainScreen() {
     var counterDebounceJob by remember { mutableStateOf<Job?>(null) }
     var pendingCounterProject by remember { mutableStateOf<ProjectData?>(null) }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            val unsaved = pendingCounterProject
-            if (unsaved != null && currentUserSession != null) {
-                counterDebounceJob?.cancel()
-                pendingCounterProject = null
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        apiService.updateProjectCounter(
-                            projectId = unsaved.id,
-                            request = ProjectCounterUpdateRequest(currentRow = unsaved.currentRows)
-                        )
-                    } catch (_: Exception) {
-                    }
+    // 미전송 단수 즉시 동기화 헬퍼 (화면 이탈, 뒤로가기, Composable 종료 공용)
+    fun flushPendingCounterImmediately() {
+        val unsaved = pendingCounterProject
+        if (unsaved != null && currentUserSession != null) {
+            counterDebounceJob?.cancel()
+            pendingCounterProject = null
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    apiService.updateProjectCounter(
+                        projectId = unsaved.id,
+                        request = ProjectCounterUpdateRequest(currentRow = unsaved.currentRows)
+                    )
+                    PendingCounterStorage.removePending(context, unsaved.id)
+                } catch (_: Exception) {
                 }
             }
+        }
+    }
+
+    DisposableEffect(currentUserSession) {
+        onDispose {
+            flushPendingCounterImmediately()
         }
     }
 
@@ -162,12 +169,15 @@ fun MainScreen() {
         currentUserSession = null
         pendingSignupToken = null
         pendingSignupProvider = "kakao"
+        counterDebounceJob?.cancel()
+        pendingCounterProject = null
 
         projectList.clear()
         selectedProject = null
         yarnList.clear()
         patternList.clear()
         postList.clear()
+        PendingCounterStorage.clearAll(context)
     }
 
     val appBgColor = Color(0xFFF7F4EB)
@@ -219,6 +229,25 @@ fun MainScreen() {
             if (response.isSuccessful) {
                 response.body()?.let { serverList ->
                     projectList.addAll(serverList)
+
+                    // 강제 종료로 미전송된 로컬 큐가 있으면 복원 및 서버 재전송
+                    val pendingMap = PendingCounterStorage.getAllPending(context)
+                    if (pendingMap.isNotEmpty()) {
+                        pendingMap.forEach { (projId, pendingRow) ->
+                            val idx = projectList.indexOfFirst { it.id == projId }
+                            if (idx != -1) {
+                                projectList[idx] = projectList[idx].copy(currentRows = pendingRow)
+                            }
+                            try {
+                                apiService.updateProjectCounter(
+                                    projectId = projId,
+                                    request = ProjectCounterUpdateRequest(currentRow = pendingRow)
+                                )
+                                PendingCounterStorage.removePending(context, projId)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
                 }
             } else {
                 Toast.makeText(context, "프로젝트 불러오기 실패 (${response.code()})", Toast.LENGTH_SHORT).show()
@@ -381,35 +410,25 @@ fun MainScreen() {
                         onProjectSelect = { project -> selectedProject = project }
                     )
                 } else {
-                    BackHandler {
+                    val handleLeaveCounter = {
+                        flushPendingCounterImmediately()
                         selectedProject = null
+                    }
+                    BackHandler {
+                        handleLeaveCounter()
                     }
                     CounterScreen(
                         project = selectedProject!!,
                         yarnList = yarnList,
-                        onBackClick = {
-                            val unsaved = pendingCounterProject
-                            if (unsaved != null && isLoggedIn) {
-                                counterDebounceJob?.cancel()
-                                pendingCounterProject = null
-                                coroutineScope.launch {
-                                    try {
-                                        apiService.updateProjectCounter(
-                                            projectId = unsaved.id,
-                                            request = ProjectCounterUpdateRequest(currentRow = unsaved.currentRows)
-                                        )
-                                    } catch (_: Exception) {
-                                    }
-                                }
-                            }
-                            selectedProject = null
-                        },
+                        onBackClick = { handleLeaveCounter() },
                         onSaveProject = { savedProject ->
                             val index = projectList.indexOfFirst { it.id == savedProject.id }
                             if (index != -1) projectList[index] = savedProject
                             selectedProject = savedProject
 
-                            if (isLoggedIn) {
+                            if (currentUserSession != null) {
+                                PendingCounterStorage.savePending(context, savedProject.id, savedProject.currentRows)
+
                                 pendingCounterProject = savedProject
                                 counterDebounceJob?.cancel()
                                 counterDebounceJob = coroutineScope.launch {
@@ -419,6 +438,7 @@ fun MainScreen() {
                                             projectId = savedProject.id,
                                             request = ProjectCounterUpdateRequest(currentRow = savedProject.currentRows)
                                         )
+                                        PendingCounterStorage.removePending(context, savedProject.id)
                                         pendingCounterProject = null
                                     } catch (e: Exception) {
                                         Toast.makeText(context, "단수 저장 실패: ${e.message}", Toast.LENGTH_SHORT).show()
