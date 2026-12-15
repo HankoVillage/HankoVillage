@@ -9,8 +9,8 @@ import com.konit.hankovillage.ui.pattern.PatternData
 import com.konit.hankovillage.ui.pattern.PatternUpdateRequest
 import com.konit.hankovillage.ui.yarn.YarnCreateRequest
 import com.konit.hankovillage.ui.yarn.YarnData
-import com.konit.hankovillage.ui.yarn.YarnUpdateRequest
 import okhttp3.MultipartBody
+import okhttp3.RequestBody
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -129,12 +129,6 @@ interface HankoApiService {
     @GET("yarns/{id}")
     suspend fun getYarnDetail(@Path("id") yarnId: Long): Response<YarnData>
 
-    // 4. 실 정보 수정
-    @PATCH("yarns/{id}")
-    suspend fun updateYarn(
-        @Path("id") yarnId: Long,
-        @Body request: YarnUpdateRequest
-    ): Response<YarnData>
 
     // 5. 실 삭제
     @DELETE("yarns/{id}")
@@ -207,6 +201,12 @@ interface HankoApiService {
     suspend fun deletePatternImage(
         @Path("pattern_id") patternId: Long
     ): Response<Unit>
+
+    @PATCH("yarns/{id}")
+    suspend fun updateYarn(
+        @Path("id") yarnId: Long,
+        @Body request: RequestBody
+    ): Response<YarnData>
 }
 
 /**
