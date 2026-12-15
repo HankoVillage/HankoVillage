@@ -54,13 +54,3 @@ data class YarnCreateRequest(
     @SerializedName("memo") val memo: String? = null
 )
 
-/**
- * PATCH /yarns/{id} 수정 요청용 DTO
- */
-data class YarnUpdateRequest(
-    @SerializedName("name") val name: String? = null,
-    @SerializedName("color") val color: String? = null,
-    @SerializedName("purchase_site") val purchaseSite: String? = null,
-    @SerializedName("purchase_date") val purchaseDate: String? = null,
-    @SerializedName("memo") val memo: String? = null
-)
