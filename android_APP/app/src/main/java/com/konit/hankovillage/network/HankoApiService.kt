@@ -9,7 +9,6 @@ import com.konit.hankovillage.ui.pattern.PatternData
 import com.konit.hankovillage.ui.pattern.PatternUpdateRequest
 import com.konit.hankovillage.ui.yarn.YarnCreateRequest
 import com.konit.hankovillage.ui.yarn.YarnData
-import com.konit.hankovillage.ui.yarn.YarnUpdateRequest
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
 import retrofit2.Response
