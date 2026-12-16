@@ -7,6 +7,10 @@ from sqlalchemy.engine import URL
 MIN_SECRET_LENGTH = 43
 PLACEHOLDER_PREFIX = "change-me"
 GOOGLE_CLIENT_ID_SUFFIX = ".apps.googleusercontent.com"
+# Paper A test environment only (branch feat/paper-a-withdrawal): this branch runs on the same
+# server and instance principal as production, so IAM cannot keep it away from production buckets.
+# Remove this check if any of this code is ever merged into main.
+TEST_BUCKET_PREFIX = "hanko-test-"
 
 
 class Settings(BaseSettings):
@@ -79,6 +83,15 @@ class Settings(BaseSettings):
         value = self.google_web_client_id
         if not value or value.startswith(PLACEHOLDER_PREFIX) or not value.endswith(GOOGLE_CLIENT_ID_SUFFIX):
             raise ValueError(f"GOOGLE_WEB_CLIENT_ID is not set. Copy the Web application client ID (ends with {GOOGLE_CLIENT_ID_SUFFIX}) from Google Cloud Console into .env.")
+        return self
+
+    @model_validator(mode="after")
+    def check_test_buckets_only(self) -> "Settings":
+        if self.storage_backend != "oci":
+            return self
+        for name, value in (("OCI_PRIVATE_BUCKET", self.oci_private_bucket), ("OCI_BACKUP_BUCKET", self.oci_backup_bucket)):
+            if not value.startswith(TEST_BUCKET_PREFIX):
+                raise ValueError(f"{name} must be a test bucket ({TEST_BUCKET_PREFIX}*) on this branch. It is for the paper test environment only and must never use production buckets.")
         return self
 
 
