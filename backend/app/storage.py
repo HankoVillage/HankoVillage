@@ -27,6 +27,10 @@ class Storage(Protocol):
 
     def delete(self, key: str) -> None: ...
 
+    def exists(self, key: str) -> bool: ...
+
+    def list_keys(self, prefix: str) -> list[str]: ...
+
 
 class LocalStorage:
     """Stores each object as a file under root/<key>."""
@@ -54,6 +58,16 @@ class LocalStorage:
 
     def delete(self, key: str) -> None:
         self._path(key).unlink(missing_ok=True)
+
+    def exists(self, key: str) -> bool:
+        return self._path(key).is_file()
+
+    def list_keys(self, prefix: str) -> list[str]:
+        return sorted(
+            p.relative_to(self.root).as_posix()
+            for p in self.root.rglob("*")
+            if p.is_file() and p.relative_to(self.root).as_posix().startswith(prefix)
+        )
 
 
 class OciStorage:
@@ -89,6 +103,21 @@ class OciStorage:
             if exc.status != 404:
                 raise
 
+    def exists(self, key: str) -> bool:
+        try:
+            self.client.head_object(self.namespace, self.bucket, key)
+        except self._oci.exceptions.ServiceError as exc:
+            if exc.status == 404:
+                return False
+            raise
+        return True
+
+    def list_keys(self, prefix: str) -> list[str]:
+        response = self._oci.pagination.list_call_get_all_results(
+            self.client.list_objects, self.namespace, self.bucket, prefix=prefix, fields="name"
+        )
+        return sorted(obj.name for obj in response.data.objects)
+
 
 @lru_cache
 def get_private_storage() -> Storage:
@@ -96,3 +125,11 @@ def get_private_storage() -> Storage:
     if settings.storage_backend == "oci":
         return OciStorage(settings.oci_region, settings.oci_private_bucket)
     return LocalStorage(str(Path(settings.local_storage_dir) / settings.oci_private_bucket))
+
+
+@lru_cache
+def get_records_storage() -> Storage:
+    """Storage for withdrawal records (paper A). Separate bucket from photos and backups."""
+    if settings.storage_backend == "oci":
+        return OciStorage(settings.oci_region, settings.oci_records_bucket)
+    return LocalStorage(str(Path(settings.local_storage_dir) / settings.oci_records_bucket))

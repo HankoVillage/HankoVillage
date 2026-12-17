@@ -39,6 +39,15 @@ class Settings(BaseSettings):
     # OCI Notifications topic for backup failure emails. Empty on laptops: alerts are skipped.
     backup_alert_topic_id: str | None = None
 
+    # Withdrawal records (paper A): one object per withdrawn account, used to delete the account
+    # again after a restore from backup. Kept in their own bucket, not the backup bucket, because
+    # the server must read and delete them, while backups stay create-and-list only.
+    oci_records_bucket: str = "hanko-records"
+    # How long a record is kept (retention rule and lifecycle rule of the records bucket):
+    # backups 14 days + lifecycle day rounding 1 + cleanup cycle 1 + margin 1 = 17 days.
+    # The re-purge refuses a backup older than this minus DELTA minus clock skew. Tests set minutes.
+    withdrawal_record_retention_seconds: int = 17 * 24 * 60 * 60
+
     @property
     def database_url(self) -> URL:
         # URL.create escapes special characters (@ : / #) in the password,
@@ -89,7 +98,11 @@ class Settings(BaseSettings):
     def check_test_buckets_only(self) -> "Settings":
         if self.storage_backend != "oci":
             return self
-        for name, value in (("OCI_PRIVATE_BUCKET", self.oci_private_bucket), ("OCI_BACKUP_BUCKET", self.oci_backup_bucket)):
+        for name, value in (
+            ("OCI_PRIVATE_BUCKET", self.oci_private_bucket),
+            ("OCI_BACKUP_BUCKET", self.oci_backup_bucket),
+            ("OCI_RECORDS_BUCKET", self.oci_records_bucket),
+        ):
             if not value.startswith(TEST_BUCKET_PREFIX):
                 raise ValueError(f"{name} must be a test bucket ({TEST_BUCKET_PREFIX}*) on this branch. It is for the paper test environment only and must never use production buckets.")
         return self
