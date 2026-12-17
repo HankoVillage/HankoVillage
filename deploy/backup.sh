@@ -3,7 +3,8 @@
 # systemd runs it every day at 04:00 KST (deploy/systemd/hanko-backup.timer).
 # Run it by hand from the project folder with:  deploy/backup.sh
 #
-# 1. pg_dump the whole DB into ~/backups (owner-only file)
+# 0. withdrawal cleanup (paper A), then 1. snapshot check + pg_dump into ~/backups (owner-only file);
+#    a snapshot with a withdrawal pending longer than DELTA is thrown away and retried (up to ~1 hour)
 # 2. check the file (not empty, pg_restore can read its table of contents)
 # 3. upload it to the hanko-backup bucket and verify size and MD5 (the server can only create and list there)
 # 4. keep the 3 newest daily backups on the server
@@ -32,19 +33,49 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 
-name="daily-$(date -u +%Y%m%dT%H%M%SZ).dump"
-file="$BACKUP_DIR/$name"
-
-# 1, 2. dump and check
-if docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$file" \
-   && [ -s "$file" ] \
-   && docker compose exec -T db pg_restore --list < "$file" > /dev/null; then
-  log "dump ok: $name $(stat -c %s "$file") bytes"
-else
-  log "dump FAILED"
+# Paper A: withdrawal cleanup first, then the backup snapshot check (deploy/backup_snapshot.sh).
+# A snapshot holding a withdrawal attempt pending longer than DELTA is thrown away; retry every
+# RETRY_WAIT seconds, give up (alert, keep yesterday's backups) after MAX_TRIES tries (about 1 hour).
+RETRY_WAIT="${RETRY_WAIT:-300}"
+MAX_TRIES="${MAX_TRIES:-12}"
+# DELTA comes from the api settings, so the check and the cleanup always use the same value.
+delta=$(docker compose exec -T api python -c "from app.config import settings; print(settings.withdrawal_delta_seconds)" 2>/dev/null | tr -d '[:space:]')
+if ! [[ "$delta" =~ ^[0-9]+$ ]]; then
+  log "dump FAILED: could not read WITHDRAWAL_DELTA_SECONDS from the api container"
   failed="$failed dump"
-  rm -f "$file"
 fi
+
+try=0
+while [ -z "$failed" ]; do
+  try=$((try + 1))
+  if result=$(docker compose exec -T api python -m scripts.withdrawal_cleanup 2>&1); then
+    log "${result##*$'\n'}"
+  else
+    # The snapshot check below still protects the backup; the cleanup runs again on the next try.
+    log "withdrawal cleanup FAILED (try $try)"
+  fi
+  # The name is fixed before the dump, so the backup age read from it is never too small.
+  name="daily-$(date -u +%Y%m%dT%H%M%SZ).dump"
+  file="$BACKUP_DIR/$name"
+  # 1, 2. snapshot check + dump, and check the file
+  docker compose exec -T -e DELTA_SECONDS="$delta" db bash -s < deploy/backup_snapshot.sh > "$file" 2>> "$LOG"
+  rc=$?
+  if [ "$rc" -eq 0 ] && [ -s "$file" ] && docker compose exec -T db pg_restore --list < "$file" > /dev/null; then
+    log "dump ok: $name $(stat -c %s "$file") bytes (try $try)"
+    break
+  fi
+  rm -f "$file"
+  if [ "$rc" -ne 3 ]; then
+    log "dump FAILED (exit $rc)"
+    failed="$failed dump"
+  elif [ "$try" -ge "$MAX_TRIES" ]; then
+    log "dump REJECTED $try times: a withdrawal attempt stayed pending; no backup today"
+    failed="$failed dump-rejected"
+  else
+    log "dump rejected (try $try): withdrawal attempt pending longer than ${delta}s; retry in ${RETRY_WAIT}s"
+    sleep "$RETRY_WAIT"
+  fi
+done
 
 # 3. upload (only when the dump is good)
 if [ -z "$failed" ]; then
