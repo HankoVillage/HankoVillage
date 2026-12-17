@@ -21,9 +21,10 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.db import SessionLocal
 from app.models.pattern import Pattern
 from app.models.user import User
@@ -35,9 +36,29 @@ from app.withdrawal_records import write_cancel_if_absent, write_intent
 
 logger = logging.getLogger(__name__)
 
+# Statements sent in each part (counted from the code below; COMMIT counted as one).
+#   before the record: SELECT created_at, INSERT attempt, COMMIT, reload attempt, 3 photo key SELECTs
+#   T2: lock member, 3 locking photo key SELECTs, DELETE member, UPDATE attempt, COMMIT
+STATEMENTS_BEFORE_RECORD = 7
+STATEMENTS_T2 = 7
+
+
+def limit_statements(db: Session, budget_ms: int, statements: int, lock: bool = False) -> int:
+    """Limit each statement of the current transaction to budget/statements (SET LOCAL).
+
+    lock=True also sets lock_timeout below it (a lock_timeout not below statement_timeout has no
+    effect, PostgreSQL documentation). Returns the per-statement limit in ms.
+    """
+    per = max(budget_ms // statements, 1)
+    db.execute(text("SELECT set_config('statement_timeout', :v, true)"), {"v": f"{per}ms"})
+    if lock:
+        db.execute(text("SELECT set_config('lock_timeout', :v, true)"), {"v": f"{max(per * 3 // 4, 1)}ms"})
+    return per
+
 
 class WithdrawalFailed(Exception):
-    """The account was not (or may not have been) deleted. attempt_id is set once T1 committed."""
+    """The account was not (or may not have been) deleted. attempt_id names the attempt to cancel
+    (conditionally: if its row was never committed, the cancel changes nothing)."""
 
     def __init__(self, step: str, attempt_id: uuid.UUID | None) -> None:
         self.step = step
@@ -66,21 +87,31 @@ def collect_photo_keys(db: Session, user_id: int, lock: bool) -> list[str]:
 
 def withdraw_account(db: Session, user_id: int, records: Storage) -> Withdrawn:
     """Run T1, the intent record and T2. Raises WithdrawalFailed; the caller then cancels the attempt."""
-    created_at: datetime = db.scalars(select(User.created_at).where(User.id == user_id)).one()
-
+    budget = settings.withdrawal_before_record_budget_ms
+    # The id is chosen here (not by the database), so every failure can name the attempt.
+    attempt_id = uuid.uuid4()
     # T1: the attempt row, committed before anything else.
-    attempt = WithdrawalAttempt()
-    db.add(attempt)
     try:
+        limit_statements(db, budget, STATEMENTS_BEFORE_RECORD)
+        created_at: datetime = db.scalars(select(User.created_at).where(User.id == user_id)).one()
+        attempt = WithdrawalAttempt(attempt_id=attempt_id)
+        db.add(attempt)
         db.commit()
     except Exception:
         db.rollback()
-        logger.error("Withdrawal T1 failed: user_id=%s", user_id, exc_info=True)
-        raise WithdrawalFailed("t1", None) from None
-    attempt_id, requested_at = attempt.attempt_id, attempt.requested_at
+        logger.error("Withdrawal T1 failed: user_id=%s attempt=%s", user_id, attempt_id, exc_info=True)
+        # Named: if COMMIT raised but committed, the conditional cancel cancels it; else 0 rows.
+        raise WithdrawalFailed("t1", attempt_id) from None
 
     # Intent record, written once. Any failure (even a timeout after which it may exist) fails the attempt.
-    photo_keys = collect_photo_keys(db, user_id, lock=False)
+    try:
+        limit_statements(db, budget, STATEMENTS_BEFORE_RECORD)
+        requested_at = attempt.requested_at
+        photo_keys = collect_photo_keys(db, user_id, lock=False)
+    except Exception:
+        db.rollback()
+        logger.error("Withdrawal read before the record failed: user_id=%s", user_id, exc_info=True)
+        raise WithdrawalFailed("read", attempt_id) from None
     db.rollback()  # end the read-only transaction before the network call
     try:
         write_intent(records, attempt_id, user_id, created_at, requested_at, photo_keys)
@@ -90,6 +121,7 @@ def withdraw_account(db: Session, user_id: int, records: Storage) -> Withdrawn:
 
     # T2.
     try:
+        limit_statements(db, settings.withdrawal_t2_budget_ms, STATEMENTS_T2, lock=True)
         still_there = db.scalars(
             select(User.id).where(User.id == user_id, User.created_at == created_at).with_for_update()
         ).one_or_none()

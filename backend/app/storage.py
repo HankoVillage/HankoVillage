@@ -85,13 +85,18 @@ class LocalStorage:
 class OciStorage:
     """One OCI Object Storage bucket, signed with the instance principal."""
 
-    def __init__(self, region: str, bucket: str) -> None:
+    def __init__(self, region: str, bucket: str, timeout: tuple[float, float] | None = None) -> None:
         # Imported here so laptop/tests with STORAGE_BACKEND=local never need OCI metadata access.
         import oci
 
         self._oci = oci
         signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
-        self.client = oci.object_storage.ObjectStorageClient(config={"region": region}, signer=signer)
+        extra = {}
+        if timeout is not None:
+            # (connect, read) seconds, and no automatic retries: a retry would multiply the wait.
+            extra = {"timeout": timeout, "retry_strategy": oci.retry.NoneRetryStrategy()}
+        self.client_kwargs = extra
+        self.client = oci.object_storage.ObjectStorageClient(config={"region": region}, signer=signer, **extra)
         # The namespace is looked up at start instead of being stored in .env.
         self.namespace = self.client.get_namespace().data
         self.bucket = bucket
@@ -165,5 +170,6 @@ def get_private_storage() -> Storage:
 def get_records_storage() -> Storage:
     """Storage for withdrawal records (paper A). Separate bucket from photos and backups."""
     if settings.storage_backend == "oci":
-        return OciStorage(settings.oci_region, settings.oci_records_bucket)
+        timeout = (settings.oci_records_connect_timeout_seconds, settings.oci_records_read_timeout_seconds)
+        return OciStorage(settings.oci_region, settings.oci_records_bucket, timeout=timeout)
     return LocalStorage(str(Path(settings.local_storage_dir) / settings.oci_records_bucket))

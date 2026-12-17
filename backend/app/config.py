@@ -57,6 +57,13 @@ class Settings(BaseSettings):
     # 2026-12-17: NTP synchronized, 0 s difference at 1 s resolution. The re-purge refuses a backup
     # older than retention - DELTA - epsilon.
     withdrawal_clock_skew_seconds: int = 10 * 60
+    # Time budget of the withdrawal answer (design section 7): the app's HTTP client gives up after
+    # 10 s (OkHttp default read timeout), the target is 8 s. Each budget is split evenly over the
+    # statements of its part (PostgreSQL 16 limits each statement, not a whole transaction).
+    withdrawal_before_record_budget_ms: int = 1000  # T1 and the read before the record
+    withdrawal_t2_budget_ms: int = 3000
+    oci_records_connect_timeout_seconds: float = 1.0
+    oci_records_read_timeout_seconds: float = 2.0
 
     @property
     def database_url(self) -> URL:
