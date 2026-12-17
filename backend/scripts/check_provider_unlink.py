@@ -14,6 +14,10 @@ Throwaway database only (it creates and deletes members). A fake Kakao API runs 
   U5  a Google member: nothing to call, provider_unlinked_at set
   U6  no Admin key: nothing sent, left for later
   U7  an intent record of version 2 (no provider fields) is still read
+  V1  unlink fails (-101) and the number is not in the linked-member list: counted as not linked
+  V2  unlink fails (-101) but the number is still listed: stays failed
+  V3  unlink fails and the list fails: stays failed
+  V4  the list starts with a larger number, or is empty: not linked
 Exit code 0 only if every check passed.
 """
 import asyncio
@@ -52,15 +56,25 @@ results: list[tuple[bool, str]] = []
 
 # ---- Fake Kakao API.
 class Fake:
-    mode = "ok"          # ok | error | silent
+    mode = "ok"          # unlink: ok | error | minus101 | silent
+    list_mode = "ok"     # linked-member list: ok | error (follows mode "error" too)
+    linked: set[int] = set()
     requests: list[dict] = []
+
+
+def posts() -> list[dict]:
+    return [r for r in Fake.requests if r["method"] == "POST"]
+
+
+def gets() -> list[dict]:
+    return [r for r in Fake.requests if r["method"] == "GET"]
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length", 0))
         params = dict(urllib.parse.parse_qsl(self.rfile.read(length).decode()))
-        Fake.requests.append({"path": self.path, "auth": self.headers.get("Authorization"),
+        Fake.requests.append({"method": "POST", "path": self.path, "auth": self.headers.get("Authorization"),
                               "type": self.headers.get("Content-Type"), "params": params})
         if Fake.mode == "silent":
             time.sleep(6)
@@ -68,7 +82,23 @@ class Handler(BaseHTTPRequestHandler):
         if Fake.mode == "error":
             self._answer(500, {"msg": "internal error", "code": -1})
             return
+        if Fake.mode == "minus101":
+            self._answer(400, {"msg": "NotRegisteredUserException", "code": -101})
+            return
+        Fake.linked.discard(int(params["target_id"]))
         self._answer(200, {"id": int(params["target_id"])})
+
+    def do_GET(self):  # noqa: N802
+        url = urllib.parse.urlparse(self.path)
+        params = dict(urllib.parse.parse_qsl(url.query))
+        Fake.requests.append({"method": "GET", "path": url.path, "auth": self.headers.get("Authorization"),
+                              "params": params})
+        if Fake.list_mode == "error" or Fake.mode == "error":
+            self._answer(500, {"msg": "internal error", "code": -1})
+            return
+        start, limit = int(params.get("from_id", 0)), int(params.get("limit", 100))
+        elements = sorted(i for i in Fake.linked if i >= start)[:limit]
+        self._answer(200, {"elements": elements, "after_url": None})
 
     def _answer(self, status: int, body: dict) -> None:
         data = json.dumps(body).encode()
@@ -95,6 +125,7 @@ def check(ok: bool, label: str) -> None:
 
 def make_member(provider: str = "kakao") -> tuple[int, str, list[str]]:
     pid = str(uuid.uuid4().int % 10**10)  # looks like a Kakao member number
+    Fake.linked.add(int(pid))
     keys = [f"profile/u-{uuid.uuid4().hex}.jpg", f"yarn/u-{uuid.uuid4().hex}.jpg"]
     with SessionLocal() as db:
         user = User(nickname=f"u{uuid.uuid4().hex[:8]}", provider=provider, provider_id=pid,
@@ -141,8 +172,8 @@ uid, pid, keys = make_member()
 response, aid = withdraw(uid, pid)
 rec = read_intent(records, aid)
 r = row(aid)
-sent = Fake.requests
-check(response.status_code == 204 and len(sent) == 1 and sent[0]["path"] == "/v1/user/unlink"
+sent = posts()
+check(response.status_code == 204 and len(Fake.requests) == 1 and sent[0]["path"] == "/v1/user/unlink"
       and sent[0]["auth"] == "KakaoAK fake-admin-key-for-the-test"
       and sent[0]["type"].startswith("application/x-www-form-urlencoded")
       and sent[0]["params"] == {"target_id_type": "user_id", "target_id": pid}
@@ -176,7 +207,7 @@ report = run_cleanup()
 r = row(aid)
 check(response.status_code == 503 and r_before.status == "done" and at_answer == 0
       and r_before.provider_unlinked_at is None and aid in report.unlinked
-      and len(Fake.requests) == 1 and Fake.requests[0]["params"]["target_id"] == pid
+      and len(posts()) == 1 and posts()[0]["params"]["target_id"] == pid
       and r.provider_unlinked_at is not None and r.photos_deleted_at is not None,
       f"U2 answer lost: {response.status_code}, {r_before.status}, unlink requests at the answer={at_answer}; "
       f"cleanup unlinked={aid in report.unlinked}, photos deleted={r.photos_deleted_at is not None}")
@@ -190,9 +221,9 @@ report_fail = run_cleanup()
 Fake.mode = "ok"
 report_ok = run_cleanup()
 check(response.status_code == 204 and first is None and aid in report_fail.unlink_failed
-      and aid in report_ok.unlinked and row(aid).provider_unlinked_at is not None and len(Fake.requests) == 3,
+      and aid in report_ok.unlinked and row(aid).provider_unlinked_at is not None and len(posts()) == 3,
       f"U3 Kakao 500: 204, left empty={first is None}, cleanup while failing -> failed={aid in report_fail.unlink_failed}, "
-      f"after recovery -> unlinked={aid in report_ok.unlinked}, requests={len(Fake.requests)}")
+      f"after recovery -> unlinked={aid in report_ok.unlinked}, unlink requests={len(posts())}")
 
 # U4: Kakao never answers.
 Fake.mode = "silent"
@@ -231,6 +262,55 @@ old = json.dumps({"v": 2, "attempt_id": str(uuid.uuid4()), "user_id": 1,
 rec2 = decode_intent(old)
 check(rec2.provider is None and rec2.provider_id is None and unlink_provider(rec2.provider, rec2.provider_id)[0] == "not_needed",
       "U7 version 2 record read, no provider: nothing to unlink")
+
+# V1-V4: after a failed unlink the server asks Kakao's list of linked members.
+from app.provider_unlink import NOT_LINKED, link_status, unlink_after_withdrawal  # noqa: E402
+
+def attempt_row_for_test() -> uuid.UUID:
+    with SessionLocal() as db:
+        att = WithdrawalAttempt(attempt_id=uuid.uuid4(), status="done")
+        db.add(att)
+        db.commit()
+        return att.attempt_id
+
+# V1: Kakao answers -101 and the member is NOT in the linked list (the app unlinked it already).
+Fake.mode, Fake.list_mode, Fake.requests = "minus101", "ok", []
+pid = "4000000001"
+Fake.linked.discard(int(pid))
+aid = attempt_row_for_test()
+outcome = unlink_after_withdrawal(aid, "kakao", pid)
+g = gets()
+check(outcome == NOT_LINKED and row(aid).provider_unlinked_at is not None and len(g) == 1
+      and g[0]["path"] == "/v1/user/ids" and g[0]["auth"] == "KakaoAK fake-admin-key-for-the-test"
+      and g[0]["params"] == {"from_id": pid, "limit": "1", "order": "asc"},
+      f"V1 unlink -101, not in the linked list: {outcome}, marked={row(aid).provider_unlinked_at is not None}, "
+      f"list request {g[0]['path'] if g else None} {g[0]['params'] if g else None}")
+
+# V2: Kakao answers -101 but the member IS still in the linked list: stays failed.
+Fake.requests = []
+pid = "4000000002"
+Fake.linked.add(int(pid))
+aid = attempt_row_for_test()
+outcome = unlink_after_withdrawal(aid, "kakao", pid)
+check(outcome == FAILED and row(aid).provider_unlinked_at is None and len(gets()) == 1,
+      f"V2 unlink -101, still in the linked list: {outcome}, left empty={row(aid).provider_unlinked_at is None}")
+
+# V3: unlink fails and the list fails too: unknown, stays failed.
+Fake.mode, Fake.list_mode, Fake.requests = "minus101", "error", []
+aid = attempt_row_for_test()
+outcome = unlink_after_withdrawal(aid, "kakao", "4000000003")
+check(outcome == FAILED and row(aid).provider_unlinked_at is None,
+      f"V3 unlink fails, list fails: {outcome}, left empty={row(aid).provider_unlinked_at is None}")
+
+# V4: the next linked number is larger, or the list is empty: not linked.
+Fake.list_mode = "ok"
+Fake.linked = {4000000010}
+larger = link_status("4000000005")
+Fake.linked = set()
+empty = link_status("4000000005")
+check(larger == "not_linked" and empty == "not_linked",
+      f"V4 next linked number is larger: {larger}; empty list: {empty}")
+Fake.mode = "ok"
 
 server.shutdown()
 failed = [label for ok, label in results if not ok]

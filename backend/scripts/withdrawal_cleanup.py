@@ -28,7 +28,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.models.withdrawal_attempt import WithdrawalAttempt
 from app.storage import Storage, get_private_storage, get_records_storage
-from app.provider_unlink import FAILED, NOT_CONFIGURED, NOT_NEEDED, UNLINKED, unlink_after_withdrawal
+from app.provider_unlink import FAILED, NOT_CONFIGURED, NOT_LINKED, NOT_NEEDED, UNLINKED, unlink_after_withdrawal
 from app.withdrawal import delete_photos
 from app.withdrawal_records import read_intent, write_cancel_if_absent
 
@@ -45,6 +45,7 @@ class Report:
     intent_missing: list[uuid.UUID] = field(default_factory=list)     # step 3: cannot find the keys
     photos_overdue: list[uuid.UUID] = field(default_factory=list)     # step 4: a person must look
     unlinked: list[uuid.UUID] = field(default_factory=list)           # step 4b: Kakao unlink done (or not needed)
+    unlink_verified_absent: list[uuid.UUID] = field(default_factory=list)  # step 4b: unlink failed, not in Kakao's linked list
     unlink_failed: list[uuid.UUID] = field(default_factory=list)      # step 4b: will retry tomorrow
     unlink_not_configured: int = 0                                    # step 4b: no Admin key
     unlink_overdue: list[uuid.UUID] = field(default_factory=list)     # step 4b: a person must look
@@ -145,6 +146,9 @@ def retry_provider_unlink(records: Storage, report_seconds: int, report: Report)
             outcome = unlink_after_withdrawal(attempt_id, intent.provider, intent.provider_id)
         if outcome in (UNLINKED, NOT_NEEDED):
             report.unlinked.append(attempt_id)
+            continue
+        if outcome == NOT_LINKED:
+            report.unlink_verified_absent.append(attempt_id)
             continue
         if outcome == NOT_CONFIGURED:
             report.unlink_not_configured += 1
