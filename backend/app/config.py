@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     # Done attempts whose photos are still not deleted after this long are reported to a person,
     # before the intent record (the only place with the photo keys) expires.
     withdrawal_photo_report_seconds: int = 15 * 24 * 60 * 60
+    # epsilon: allowed clock difference between this server and OCI (record expiry). Measured
+    # 2026-12-17: NTP synchronized, 0 s difference at 1 s resolution. The re-purge refuses a backup
+    # older than retention - DELTA - epsilon.
+    withdrawal_clock_skew_seconds: int = 10 * 60
 
     @property
     def database_url(self) -> URL:
