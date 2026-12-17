@@ -31,6 +31,7 @@ from app.models.user import User
 from app.models.withdrawal_attempt import WithdrawalAttempt
 from app.models.yarn import Yarn
 from app.photos import thumb_key
+from app.provider_unlink import unlink_after_withdrawal
 from app.storage import Storage
 from app.withdrawal_records import write_cancel_if_absent, write_intent
 
@@ -70,6 +71,8 @@ class WithdrawalFailed(Exception):
 class Withdrawn:
     attempt_id: uuid.UUID
     photo_keys: tuple[str, ...]
+    provider: str
+    provider_id: str
 
 
 def collect_photo_keys(db: Session, user_id: int, lock: bool) -> list[str]:
@@ -93,7 +96,9 @@ def withdraw_account(db: Session, user_id: int, records: Storage) -> Withdrawn:
     # T1: the attempt row, committed before anything else.
     try:
         limit_statements(db, budget, STATEMENTS_BEFORE_RECORD)
-        created_at: datetime = db.scalars(select(User.created_at).where(User.id == user_id)).one()
+        created_at, provider, provider_id = db.execute(
+            select(User.created_at, User.provider, User.provider_id).where(User.id == user_id)
+        ).one()
         attempt = WithdrawalAttempt(attempt_id=attempt_id)
         db.add(attempt)
         db.commit()
@@ -114,7 +119,8 @@ def withdraw_account(db: Session, user_id: int, records: Storage) -> Withdrawn:
         raise WithdrawalFailed("read", attempt_id) from None
     db.rollback()  # end the read-only transaction before the network call
     try:
-        write_intent(records, attempt_id, user_id, created_at, requested_at, photo_keys)
+        write_intent(records, attempt_id, user_id, created_at, requested_at, photo_keys,
+                     provider=provider, provider_id=provider_id)
     except Exception:
         logger.error("Withdrawal record write failed: user_id=%s attempt=%s", user_id, attempt_id, exc_info=True)
         raise WithdrawalFailed("record", attempt_id) from None
@@ -151,7 +157,7 @@ def withdraw_account(db: Session, user_id: int, records: Storage) -> Withdrawn:
         db.rollback()
         logger.error("Withdrawal T2 failed: user_id=%s attempt=%s", user_id, attempt_id, exc_info=True)
         raise WithdrawalFailed("t2", attempt_id) from None
-    return Withdrawn(attempt_id=attempt_id, photo_keys=tuple(photo_keys))
+    return Withdrawn(attempt_id=attempt_id, photo_keys=tuple(photo_keys), provider=provider, provider_id=provider_id)
 
 
 def cancel_attempt(attempt_id: uuid.UUID, records: Storage) -> str:
@@ -209,3 +215,11 @@ def delete_photos(attempt_id: uuid.UUID, photo_keys: tuple[str, ...], photos: St
         logger.error("Could not mark photos deleted: attempt=%s", attempt_id, exc_info=True)
         return False
     return True
+
+
+def finish_withdrawal(attempt_id: uuid.UUID, photo_keys: tuple[str, ...], photos: Storage,
+                      provider: str, provider_id: str) -> None:
+    """After 204: delete the photos, then unlink the social account. Each part is retried by the
+    cleanup script from the intent record if it fails (photos_deleted_at / provider_unlinked_at)."""
+    delete_photos(attempt_id, photo_keys, photos)
+    unlink_after_withdrawal(attempt_id, provider, provider_id)

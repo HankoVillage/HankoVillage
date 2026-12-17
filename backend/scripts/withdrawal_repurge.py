@@ -37,6 +37,7 @@ from app.db import SessionLocal
 from app.models.user import User
 from app.models.withdrawal_attempt import WithdrawalAttempt
 from app.storage import Storage, get_private_storage, get_records_storage
+from app.provider_unlink import FAILED, unlink_provider
 from app.withdrawal import delete_photos
 from app.withdrawal_records import Listing, list_records, read_intent, write_cancel_if_absent
 
@@ -59,6 +60,7 @@ class Report:
     no_matching_member: list[str] = field(default_factory=list)    # already gone, or signed up after the backup
     intent_unreadable: list[str] = field(default_factory=list)     # listed but could not be read: a person must look
     photos_failed: list[str] = field(default_factory=list)
+    unlink_failed: list[str] = field(default_factory=list)         # the cleanup script retries done rows
     settled_done: list[str] = field(default_factory=list)
     settled_cancelled: list[str] = field(default_factory=list)
     cancel_records_written: list[str] = field(default_factory=list)
@@ -130,6 +132,10 @@ def step1_delete_members(listing: Listing, records: Storage, photos: Storage, re
             report.no_matching_member.append(str(attempt_id))
         if not delete_photos(attempt_id, intent.photo_keys, photos):
             report.photos_failed.append(str(attempt_id))
+        # The restore brought the member back; unlink again (an attempt row that the restored DB does
+        # not have is never retried by the cleanup script, so try here too).
+        if unlink_provider(intent.provider, intent.provider_id)[0] == FAILED:
+            report.unlink_failed.append(str(attempt_id))
 
 
 def step2_settle_pending(listing: Listing, report: Report) -> None:

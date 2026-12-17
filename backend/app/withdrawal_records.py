@@ -7,9 +7,10 @@ Two kinds of object in the records bucket, both named after the attempt (withdra
                                       conditionally changed pending -> cancelled (1 row)
 
 Neither is ever rewritten: a retention rule on the bucket may forbid it, and a record that already
-exists must keep its first content. The intent record holds no nickname, provider id or token, only
-what a restore needs: the member id and sign-up time (both, so a member id reused after the restore
-never matches a different account), the request time and the photo keys to delete.
+exists must keep its first content. The intent record holds no nickname or token, only what a
+restore needs: the member id and sign-up time (both, so a member id reused after the restore never
+matches a different account), the request time, the photo keys to delete and, from version 3, the
+social provider and its member number so the server can unlink the Kakao account later.
 
 The attempt row in the database holds no member data (it goes into every backup); this bucket is
 the only place that links an attempt to a member.
@@ -25,7 +26,8 @@ from app.storage import Storage
 PREFIX = "withdrawals/"
 INTENT_SUFFIX = ".json"
 CANCEL_SUFFIX = ".cancel"
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
+READABLE_VERSIONS = (2, 3)  # 2: before the provider fields
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,8 @@ class IntentRecord:
     created_at: datetime
     requested_at: datetime
     photo_keys: tuple[str, ...]
+    provider: str | None = None
+    provider_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -83,13 +87,15 @@ def encode_intent(record: IntentRecord) -> bytes:
         "created_at": _utc_iso(record.created_at),
         "requested_at": _utc_iso(record.requested_at),
         "photo_keys": list(record.photo_keys),
+        "provider": record.provider,
+        "provider_id": record.provider_id,
     }
     return json.dumps(body, separators=(",", ":")).encode()
 
 
 def decode_intent(data: bytes) -> IntentRecord:
     body = json.loads(data)
-    if body.get("v") != FORMAT_VERSION:
+    if body.get("v") not in READABLE_VERSIONS:
         raise ValueError(f"unsupported withdrawal record version: {body.get('v')!r}")
     return IntentRecord(
         attempt_id=uuid.UUID(body["attempt_id"]),
@@ -97,6 +103,8 @@ def decode_intent(data: bytes) -> IntentRecord:
         created_at=datetime.fromisoformat(body["created_at"]),
         requested_at=datetime.fromisoformat(body["requested_at"]),
         photo_keys=tuple(body["photo_keys"]),
+        provider=body.get("provider"),
+        provider_id=body.get("provider_id"),
     )
 
 
@@ -107,6 +115,9 @@ def write_intent(
     created_at: datetime,
     requested_at: datetime,
     photo_keys: list[str | None],
+    *,
+    provider: str | None = None,
+    provider_id: str | None = None,
 ) -> str:
     """Write the intent record once and return its key. Raises if the write fails.
 
@@ -119,6 +130,8 @@ def write_intent(
         created_at=created_at,
         requested_at=requested_at,
         photo_keys=tuple(k for k in photo_keys if k),
+        provider=provider,
+        provider_id=provider_id,
     )
     key = intent_key(attempt_id)
     if not storage.put_new(key, encode_intent(record), "application/json"):

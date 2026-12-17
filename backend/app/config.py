@@ -64,6 +64,11 @@ class Settings(BaseSettings):
     withdrawal_t2_budget_ms: int = 3000
     oci_records_connect_timeout_seconds: float = 1.0
     oci_records_read_timeout_seconds: float = 2.0
+    # Server-side Kakao unlink after a withdrawal (POST /v1/user/unlink with the Admin key).
+    # Secret: only in .env. Empty = not configured; the unlink is then left for the cleanup script.
+    kakao_admin_key: str = ""
+    kakao_api_base: str = "https://kapi.kakao.com"
+    kakao_unlink_timeout_seconds: float = 3.0
 
     @property
     def database_url(self) -> URL:

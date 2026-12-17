@@ -17,7 +17,7 @@ from app.nicknames import normalize_nickname
 from app.sessions import InvalidRefreshToken, end_session, rotate_session, start_session
 from app.social import verify_google_token, verify_kakao_token
 from app.storage import get_private_storage, get_records_storage
-from app.withdrawal import WithdrawalFailed, cancel_attempt, delete_photos, withdraw_account
+from app.withdrawal import WithdrawalFailed, cancel_attempt, finish_withdrawal, withdraw_account
 from app.tokens import (
     ACCESS_TOKEN_LIFETIME,
     SIGNUP_TOKEN_LIFETIME,
@@ -261,5 +261,6 @@ def withdraw(
     # otherwise the cleanup script retries from the intent record.
     return Response(
         status_code=204,
-        background=BackgroundTask(delete_photos, done.attempt_id, done.photo_keys, get_private_storage()),
+        background=BackgroundTask(finish_withdrawal, done.attempt_id, done.photo_keys, get_private_storage(),
+                                  done.provider, done.provider_id),
     )

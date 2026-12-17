@@ -115,7 +115,7 @@ def main() -> int:
         check(True, "4 naive datetime refused")
     bad = encode_intent(IntentRecord(uuid.uuid4(), 4, datetime.now(timezone.utc), datetime.now(timezone.utc), ()))
     try:
-        decode_intent(bad.replace(b'"v":2', b'"v":1'))
+        decode_intent(bad.replace(b'"v":3', b'"v":1'))
         check(False, "4 unknown version refused")
     except ValueError:
         check(True, "4 unknown version refused")

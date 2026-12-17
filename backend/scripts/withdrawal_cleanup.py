@@ -28,6 +28,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.models.withdrawal_attempt import WithdrawalAttempt
 from app.storage import Storage, get_private_storage, get_records_storage
+from app.provider_unlink import FAILED, NOT_CONFIGURED, NOT_NEEDED, UNLINKED, unlink_after_withdrawal
 from app.withdrawal import delete_photos
 from app.withdrawal_records import read_intent, write_cancel_if_absent
 
@@ -43,6 +44,10 @@ class Report:
     photos_failed: list[uuid.UUID] = field(default_factory=list)      # step 3: will retry tomorrow
     intent_missing: list[uuid.UUID] = field(default_factory=list)     # step 3: cannot find the keys
     photos_overdue: list[uuid.UUID] = field(default_factory=list)     # step 4: a person must look
+    unlinked: list[uuid.UUID] = field(default_factory=list)           # step 4b: Kakao unlink done (or not needed)
+    unlink_failed: list[uuid.UUID] = field(default_factory=list)      # step 4b: will retry tomorrow
+    unlink_not_configured: int = 0                                    # step 4b: no Admin key
+    unlink_overdue: list[uuid.UUID] = field(default_factory=list)     # step 4b: a person must look
     rows_expired: int = 0                                             # step 5
 
     def summary(self) -> str:
@@ -123,6 +128,33 @@ def retry_photo_deletion(records: Storage, photos: Storage, report_seconds: int,
             logger.warning("Photos of a withdrawn account still not deleted after the report limit: attempt=%s", attempt_id)
 
 
+def retry_provider_unlink(records: Storage, report_seconds: int, report: Report) -> None:
+    with SessionLocal() as db:
+        rows = db.execute(
+            select(WithdrawalAttempt.attempt_id, _older_than(report_seconds)).where(
+                WithdrawalAttempt.status == "done", WithdrawalAttempt.provider_unlinked_at.is_(None)
+            )
+        ).all()
+    for attempt_id, overdue in rows:
+        intent = read_intent(records, attempt_id)
+        if intent is None:
+            if attempt_id not in report.intent_missing:
+                report.intent_missing.append(attempt_id)
+            outcome = FAILED
+        else:
+            outcome = unlink_after_withdrawal(attempt_id, intent.provider, intent.provider_id)
+        if outcome in (UNLINKED, NOT_NEEDED):
+            report.unlinked.append(attempt_id)
+            continue
+        if outcome == NOT_CONFIGURED:
+            report.unlink_not_configured += 1
+        else:
+            report.unlink_failed.append(attempt_id)
+        if overdue:
+            report.unlink_overdue.append(attempt_id)
+            logger.warning("Social account of a withdrawn member still linked after the report limit: attempt=%s", attempt_id)
+
+
 def expire_old_rows(retention_seconds: int, report: Report) -> None:
     with SessionLocal() as db:
         report.rows_expired = db.execute(
@@ -136,6 +168,7 @@ def run(records: Storage, photos: Storage, delta_seconds: int, report_seconds: i
     cancel_stale_pending(records, delta_seconds, report)
     add_missing_cancel_records(records, report)
     retry_photo_deletion(records, photos, report_seconds, report)
+    retry_provider_unlink(records, report_seconds, report)
     expire_old_rows(retention_seconds, report)
     return report
 

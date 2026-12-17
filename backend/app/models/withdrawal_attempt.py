@@ -31,3 +31,6 @@ class WithdrawalAttempt(Base):
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     photos_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when the social account link is gone (Kakao unlink done by the server) or needs nothing
+    # (other providers). Empty on a done row: the cleanup script retries from the intent record.
+    provider_unlinked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
