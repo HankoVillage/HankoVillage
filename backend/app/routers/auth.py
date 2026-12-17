@@ -3,22 +3,21 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Response
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.dependencies import get_current_user
-from app.errors import ApiError
-from app.models.pattern import Pattern
+from app.errors import ApiError, problem_response
 from app.models.user import User
-from app.models.yarn import Yarn
 from app.nicknames import normalize_nickname
-from app.routers.photos import delete_photo_files
 from app.sessions import InvalidRefreshToken, end_session, rotate_session, start_session
 from app.social import verify_google_token, verify_kakao_token
-from app.storage import get_private_storage
+from app.storage import get_private_storage, get_records_storage
+from app.withdrawal import WithdrawalFailed, cancel_attempt, delete_photos, withdraw_account
 from app.tokens import (
     ACCESS_TOKEN_LIFETIME,
     SIGNUP_TOKEN_LIFETIME,
@@ -245,22 +244,22 @@ def withdraw(
         raise reauth_failed("지금 로그인한 계정으로 확인해 주세요")
 
     user_id, provider = user.id, user.provider
-    # Collect photo keys before the DELETE: the CASCADE removes the yarn and pattern rows,
-    # and after that there is no way to find which files belonged to this user.
-    photo_keys = [user.profile_image_key]
-    photo_keys += db.scalars(select(Yarn.label_image_key).where(Yarn.user_id == user_id)).all()
-    photo_keys += db.scalars(select(Pattern.finished_photo_key).where(Pattern.user_id == user_id)).all()
-    # One DELETE on users; the database foreign keys do the rest:
-    # sessions, device tokens, projects (and memos), patterns, yarns and likes are deleted,
-    # posts and comments stay with their author set to NULL.
-    db.execute(delete(User).where(User.id == user_id).execution_options(synchronize_session=False))
-    db.commit()
+    # Paper A, protocol P (app/withdrawal.py): T1 attempt row -> intent record -> T2 delete.
+    records = get_records_storage()
+    try:
+        done = withdraw_account(db, user_id, records)
+    except WithdrawalFailed as exc:
+        # Answer first, then cancel conditionally (design 5.2): if T2 in fact committed,
+        # the cancel changes 0 rows and no cancel record is written.
+        response = problem_response(503, "WITHDRAWAL_UNAVAILABLE", "잠시 후 다시 시도해 주세요")
+        if exc.attempt_id is not None:
+            response.background = BackgroundTask(cancel_attempt, exc.attempt_id, records)
+        return response
     # Audit line without personal data (no nickname, no tokens).
-    logger.info("Account deleted: user_id=%s provider=%s", user_id, provider)
-    # Files go after the commit: if a delete fails the account is still gone and only an orphan
-    # file is left (delete_photo_files logs it). The other order could delete photos of an
-    # account whose DELETE then fails.
-    storage = get_private_storage()
-    for key in photo_keys:
-        delete_photo_files(storage, key)
-    return Response(status_code=204)
+    logger.info("Account deleted: user_id=%s provider=%s attempt=%s", user_id, provider, done.attempt_id)
+    # Photos after the commit, in the background; photos_deleted_at is set when all are gone,
+    # otherwise the cleanup script retries from the intent record.
+    return Response(
+        status_code=204,
+        background=BackgroundTask(delete_photos, done.attempt_id, done.photo_keys, get_private_storage()),
+    )
