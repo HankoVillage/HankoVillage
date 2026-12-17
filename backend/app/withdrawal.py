@@ -109,8 +109,9 @@ def withdraw_account(db: Session, user_id: int, records: Storage) -> Withdrawn:
         if changed != 1:
             raise WithdrawalFailed("attempt_not_pending", attempt_id)
         db.commit()
-    except WithdrawalFailed:
+    except WithdrawalFailed as exc:
         db.rollback()
+        logger.warning("Withdrawal stopped in T2: step=%s user_id=%s attempt=%s", exc.step, user_id, attempt_id)
         raise
     except Exception:
         # Includes an exception from COMMIT itself: it may have committed. The conditional cancel

@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     # backups 14 days + lifecycle day rounding 1 + cleanup cycle 1 + margin 1 = 17 days.
     # The re-purge refuses a backup older than this minus DELTA minus clock skew. Tests set minutes.
     withdrawal_record_retention_seconds: int = 17 * 24 * 60 * 60
+    # DELTA: an attempt still pending this long after requested_at is cancelled by the cleanup
+    # script, and a backup whose snapshot holds such an attempt is thrown away (paper: 5 minutes).
+    withdrawal_delta_seconds: int = 5 * 60
+    # Done attempts whose photos are still not deleted after this long are reported to a person,
+    # before the intent record (the only place with the photo keys) expires.
+    withdrawal_photo_report_seconds: int = 15 * 24 * 60 * 60
 
     @property
     def database_url(self) -> URL:
