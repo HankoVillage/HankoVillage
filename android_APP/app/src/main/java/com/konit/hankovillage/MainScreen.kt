@@ -434,13 +434,20 @@ fun MainScreen() {
                                 counterDebounceJob = coroutineScope.launch {
                                     delay(300L)
                                     try {
-                                        apiService.updateProjectCounter(
+                                        val response = apiService.updateProjectCounter(
                                             projectId = savedProject.id,
                                             request = ProjectCounterUpdateRequest(currentRow = savedProject.currentRows)
                                         )
-                                        PendingCounterStorage.removePending(context, savedProject.id)
-                                        pendingCounterProject = null
+                                        if (response.isSuccessful) {
+                                            PendingCounterStorage.removePending(context, savedProject.id)
+                                            pendingCounterProject = null
+                                        } else {
+                                            Toast.makeText(context, "단수 저장 실패 (${response.code()})", Toast.LENGTH_SHORT).show()
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
+                                        Log.e("CounterSync", "단수 저장 예외 발생", e)
                                         Toast.makeText(context, "단수 저장 실패: ${e.message}", Toast.LENGTH_SHORT).show()
                                     }
                                 }
