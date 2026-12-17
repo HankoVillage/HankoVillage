@@ -2,6 +2,7 @@
 # Paper A: restore drill in the TEST environment only. It OVERWRITES the test database with a backup.
 #
 #   cd ~/hankovillage-sua && deploy/drill_restore.sh
+#   DRILL_EXTRA=50 deploy/drill_restore.sh     # 50 more members withdraw after the backup
 #
 # 1 prepare members  2 real backup (deploy/backup.sh: cleanup, snapshot check, upload to hanko-test-backup)
 # 3 a withdrawal after the backup  4 TIMED restore procedure: stop api, pg_restore, re-purge, start api
@@ -14,7 +15,7 @@ DRILL="$HOME/drill-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$DRILL"
 die() { echo "STOP: $*"; exit 1; }
 run() {  # a one-off api container (works while the api service is stopped)
-  docker compose run --rm --no-deps -T --user "$(id -u):$(id -g)" -v "$DRILL:/drill" api "$@"
+  docker compose run --rm --no-deps -T --user "$(id -u):$(id -g)" -e DRILL_EXTRA="${DRILL_EXTRA:-0}" -v "$DRILL:/drill" api "$@"
 }
 ms() { date +%s%3N; }
 

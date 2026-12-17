@@ -13,6 +13,8 @@ Ids go to /drill/drill.json (a host folder). Nothing personal: test members only
 """
 import asyncio
 import json
+import os
+import time
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -30,6 +32,7 @@ from app.storage import get_private_storage, get_records_storage
 from app.withdrawal_records import cancel_key, intent_key
 
 STATE = Path("/drill/drill.json")
+EXTRA = int(os.environ.get("DRILL_EXTRA", "0"))  # more members who withdraw after the backup
 photos = get_private_storage()
 records = get_records_storage()
 auth.VERIFIERS["kakao"] = lambda token, max_age: token
@@ -84,6 +87,7 @@ def present(member: dict) -> bool:
 def prepare() -> None:
     ids = {"D1": make_member("D1"), "D2": make_member("D2"), "D3": make_member("D3")}
     withdraw(ids["D3"])
+    ids["extra"] = [make_member(f"E{i}") for i in range(EXTRA)]
     save(ids)
     print(f"prepare: D1 D2 D3 signed up; D3 withdrew: answer {ids['D3']['answer']}, present={present(ids['D3'])}")
 
@@ -91,6 +95,12 @@ def prepare() -> None:
 def after_backup() -> None:
     ids = load()
     withdraw(ids["D1"])
+    t = time.monotonic()
+    for m in ids["extra"]:
+        withdraw(m)
+    if ids["extra"]:
+        print(f"withdraw: {len(ids['extra'])} more members withdrew after the backup: "
+              f"answers {sorted(set(m['answer'] for m in ids['extra']))}, {time.monotonic() - t:.1f} s")
     ids["D4"] = make_member("D4")
     save(ids)
     print(f"withdraw: D1 withdrew after the backup: answer {ids['D1']['answer']}, present={present(ids['D1'])}, "
@@ -119,6 +129,11 @@ def verify() -> int:
     check(not present(ids["D3"]), f"D3 (withdrew before the backup) gone: present={present(ids['D3'])}")
     check(not present(ids["D4"]), f"D4 (signed up after the backup) lost by the restore: present={present(ids['D4'])} "
           "(expected; such members are told to sign up again)")
+    if ids.get("extra"):
+        left = [m["id"] for m in ids["extra"] if present(m)]
+        photos_left = [m["id"] for m in ids["extra"] if photos.exists(m["photo"])]
+        check(not left and not photos_left,
+              f"{len(ids['extra'])} more members gone after the re-purge: left={len(left)}, photos left={len(photos_left)}")
     print(f"\n{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1
 
