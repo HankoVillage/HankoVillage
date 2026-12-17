@@ -33,6 +33,10 @@ UNLINKED = "unlinked"            # Kakao answered 200 with the same member numbe
 NOT_NEEDED = "not_needed"        # not a Kakao account (Google: nothing to call on the server)
 NOT_CONFIGURED = "not_configured"  # no Admin key: left for the cleanup script
 FAILED = "failed"                # any other answer or no answer: the cleanup script retries
+# Every Kakao error stays FAILED, also -101 ("not linked to the app"): the documentation does not say
+# that unlink answers -101 for an already unlinked member, and a failure must never be recorded as
+# done (decision 2026-12-18). Rows still failing after the report limit go to a person.
+# Measured 2026-12-18 with the real API: target_id=0 -> HTTP 400, code -2 (invalid parameter).
 
 
 def unlink_provider(provider: str | None, provider_id: str | None) -> tuple[str, str]:
