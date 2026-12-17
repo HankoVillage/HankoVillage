@@ -121,7 +121,8 @@ def write_intent(
         photo_keys=tuple(k for k in photo_keys if k),
     )
     key = intent_key(attempt_id)
-    storage.put(key, encode_intent(record), "application/json")
+    if not storage.put_new(key, encode_intent(record), "application/json"):
+        raise FileExistsError(f"intent record already exists: {key}")
     return key
 
 
@@ -136,11 +137,9 @@ def write_cancel_if_absent(storage: Storage, attempt_id: uuid.UUID) -> bool:
     Only call after the attempt row was conditionally cancelled (pending -> cancelled, 1 row):
     a cancel record for an attempt whose T2 committed would bring the account back after a restore.
     """
-    key = cancel_key(attempt_id)
-    if storage.exists(key):
-        return False
-    storage.put(key, b"", "text/plain")
-    return True
+    # One request checks and writes, so the cleanup script and a background cancel writing at
+    # the same time cannot collide (the server has no overwrite permission on this bucket).
+    return storage.put_new(cancel_key(attempt_id), b"", "text/plain")
 
 
 def list_records(storage: Storage) -> Listing:

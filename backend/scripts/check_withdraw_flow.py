@@ -142,15 +142,15 @@ run_case("A normal", 204,
          {"member": False, "yarn_rows": 0, "attempt": "done", "photos_deleted_at": True, "intent": True, "cancel": False}, 0)
 
 # B: intent record write fails.
-real_put = records.put
-def failing_put(key, data, content_type):
+real_put_new = records.put_new
+def failing_put_new(key, data, content_type):
     if key.endswith(".json"):
         raise OSError("injected: records bucket unavailable")
-    return real_put(key, data, content_type)
+    return real_put_new(key, data, content_type)
 def b_setup(_):
-    records.put = failing_put
+    records.put_new = failing_put_new
 def b_teardown():
-    records.put = real_put
+    records.put_new = real_put_new
 run_case("B record fails", 503,
          {"member": True, "yarn_rows": 1, "attempt": "cancelled", "intent": False, "cancel": True}, 6,
          b_setup, b_teardown)

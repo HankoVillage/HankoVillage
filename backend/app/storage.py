@@ -23,13 +23,15 @@ logger = logging.getLogger(__name__)
 class Storage(Protocol):
     def put(self, key: str, data: bytes, content_type: str) -> None: ...
 
+    def put_new(self, key: str, data: bytes, content_type: str) -> bool: ...
+
     def get(self, key: str) -> bytes | None: ...
 
     def delete(self, key: str) -> None: ...
 
     def exists(self, key: str) -> bool: ...
 
-    def list_keys(self, prefix: str) -> list[str]: ...
+    def list_keys(self, prefix: str, page_size: int | None = None) -> list[str]: ...
 
 
 class LocalStorage:
@@ -50,6 +52,16 @@ class LocalStorage:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
 
+    def put_new(self, key: str, data: bytes, content_type: str) -> bool:
+        path = self._path(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with path.open("xb") as f:
+                f.write(data)
+        except FileExistsError:
+            return False
+        return True
+
     def get(self, key: str) -> bytes | None:
         path = self._path(key)
         if not path.is_file():
@@ -62,7 +74,7 @@ class LocalStorage:
     def exists(self, key: str) -> bool:
         return self._path(key).is_file()
 
-    def list_keys(self, prefix: str) -> list[str]:
+    def list_keys(self, prefix: str, page_size: int | None = None) -> list[str]:
         return sorted(
             p.relative_to(self.root).as_posix()
             for p in self.root.rglob("*")
@@ -87,6 +99,22 @@ class OciStorage:
     def put(self, key: str, data: bytes, content_type: str) -> None:
         self.client.put_object(self.namespace, self.bucket, key, data, content_type=content_type)
 
+    def put_new(self, key: str, data: bytes, content_type: str) -> bool:
+        """Create the object only if no object has this name. Returns False if one already exists.
+
+        The check and the write are one request (If-None-Match: *), so two writers cannot both
+        succeed, and the second one never needs overwrite permission.
+        """
+        try:
+            self.client.put_object(
+                self.namespace, self.bucket, key, data, content_type=content_type, if_none_match="*"
+            )
+        except self._oci.exceptions.ServiceError as exc:
+            if exc.status == 412:
+                return False
+            raise
+        return True
+
     def get(self, key: str) -> bytes | None:
         try:
             response = self.client.get_object(self.namespace, self.bucket, key)
@@ -102,6 +130,9 @@ class OciStorage:
         except self._oci.exceptions.ServiceError as exc:
             if exc.status != 404:
                 raise
+            # OCI also answers 404 when the server may not delete. Only a real absence counts.
+            if self.exists(key):
+                raise RuntimeError(f"delete refused, object still exists: {key}") from exc
 
     def exists(self, key: str) -> bool:
         try:
@@ -112,9 +143,10 @@ class OciStorage:
             raise
         return True
 
-    def list_keys(self, prefix: str) -> list[str]:
+    def list_keys(self, prefix: str, page_size: int | None = None) -> list[str]:
+        extra = {} if page_size is None else {"limit": page_size}
         response = self._oci.pagination.list_call_get_all_results(
-            self.client.list_objects, self.namespace, self.bucket, prefix=prefix, fields="name"
+            self.client.list_objects, self.namespace, self.bucket, prefix=prefix, fields="name", **extra
         )
         return sorted(obj.name for obj in response.data.objects)
 

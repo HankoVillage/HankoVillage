@@ -82,9 +82,9 @@ def withdraw(member: dict, commit_fail: str | None = None, record_fail: bool = F
              cancel_record_fail: bool = False, run_background: bool = True) -> str | None:
     """Call the real endpoint with injected failures; return the new attempt id."""
     before = attempts()
-    real_put, real_wca, real_account = records.put, withdrawal.write_cancel_if_absent, auth.withdraw_account
+    real_put, real_wca, real_account = records.put_new, withdrawal.write_cancel_if_absent, auth.withdraw_account
     if record_fail:
-        records.put = lambda k, d, c: (_ for _ in ()).throw(OSError("injected")) if k.endswith(".json") else real_put(k, d, c)
+        records.put_new = lambda k, d, c: (_ for _ in ()).throw(OSError("injected")) if k.endswith(".json") else real_put(k, d, c)
     if cancel_record_fail:
         withdrawal.write_cancel_if_absent = lambda *a, **k: (_ for _ in ()).throw(OSError("injected"))
     if commit_fail:
@@ -106,7 +106,7 @@ def withdraw(member: dict, commit_fail: str | None = None, record_fail: bool = F
     finally:
         db.close()
         auth.withdraw_account = real_account
-        records.put = real_put
+        records.put_new = real_put
     try:
         if run_background and response.background is not None:
             asyncio.run(response.background())
