@@ -68,7 +68,7 @@ def denied(fn) -> str:
     try:
         fn()
     except oci.exceptions.ServiceError as e:
-        return f"denied {e.status}"
+        return f"denied {e.status} {e.code}"
     except Exception as e:  # noqa: BLE001 - the type is the result
         return f"raised {type(e).__name__}"
     return "allowed"
@@ -95,7 +95,8 @@ c, ns, b = records.client, records.namespace, records.bucket
 over = denied(lambda: c.put_object(ns, b, key1, b"changed"))
 dele = denied(lambda: c.delete_object(ns, b, key1))
 wrapped = denied(lambda: records.delete(key1))
-check(over == "denied 404" and dele == "denied 404" and wrapped == "raised RuntimeError"
+check(over.startswith(("denied 403", "denied 404")) and dele.startswith(("denied 403", "denied 404"))
+      and wrapped == "raised RuntimeError"
       and records.get(key1) == before,
       f"3 overwrite {over}, delete {dele}, storage.delete {wrapped}, record unchanged={records.get(key1) == before}")
 
@@ -109,7 +110,7 @@ for i in range(3):
         try:
             outcome.append(write_cancel_if_absent(records, aid))
         except Exception as e:  # noqa: BLE001
-            outcome.append(type(e).__name__)
+            outcome.append(f"{type(e).__name__} {getattr(e, 'status', '')} {getattr(e, 'code', '')}")
     threads = [threading.Thread(target=writer) for _ in range(2)]
     for t in threads:
         t.start()

@@ -110,7 +110,9 @@ class OciStorage:
                 self.namespace, self.bucket, key, data, content_type=content_type, if_none_match="*"
             )
         except self._oci.exceptions.ServiceError as exc:
-            if exc.status == 412:
+            # 412 without a retention rule, 403 with one (measured 2026-12-17). Whatever the code,
+            # a refused create counts as "already there" only if the object really exists.
+            if 400 <= exc.status < 500 and self.exists(key):
                 return False
             raise
         return True
