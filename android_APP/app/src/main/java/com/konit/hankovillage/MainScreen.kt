@@ -77,6 +77,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 sealed class BottomNavItem(val title: String, val route: String) {
@@ -447,7 +448,10 @@ fun MainScreen() {
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
-                                        Log.e("CounterSync", "단수 저장 예외 발생", e)
+                                        if (!isActive || e.message == "Canceled") {
+                                            return@launch
+                                        }
+                                        Log.e("CounterSync", "단수 저장 예외 발생: ${e.javaClass.simpleName}", e)
                                         Toast.makeText(context, "단수 저장 실패: ${e.message}", Toast.LENGTH_SHORT).show()
                                     }
                                 }
