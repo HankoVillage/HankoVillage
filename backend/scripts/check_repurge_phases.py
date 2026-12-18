@@ -12,7 +12,8 @@ host so they survive between phases); social re-authentication is a stub.
             M10 its late T2 commits now (member deleted, attempt done)
             M7 signs up after the backup and withdraws normally
   verify    (restored DB) runs the re-purge: refused for a too old backup name, interrupted twice,
-            a record expiring between runs, run to the end, run again; then a new member gets M7's
+            a record unreadable on the first run (stops, nothing deleted),
+            M1's and M10's records expiring between runs, run to the end, run again; then a new member gets M7's
             id (id reuse after restore) and a second re-purge must not delete that new member.
 Expected after the re-purge: deleted M1 M3 M4 M6 M10 (M4 and M6 are E1: presumed commit),
 kept M2 M5 M9 and the new member; M9 gets its cancel record; M10's attempt becomes done.
@@ -188,6 +189,18 @@ def verify() -> int:
         check({n: present(ids[n]) for n in names} == start, "1 too old backup refused, nothing deleted")
 
     state = RP / "state.json"
+    # A listed record cannot be read: stop before saving or deleting anything.
+    real_get, blocked = records.get, intent_key(uuid.UUID(ids["M1"]["attempt"]))
+    records.get = lambda k: None if k == blocked else real_get(k)
+    try:
+        run(state, backup)
+        check(False, "1b unreadable record stops the re-purge")
+    except repurge.IntentUnreadable:
+        check({n: present(ids[n]) for n in names} == start and not state.exists(),
+              "1b unreadable record stops the re-purge, nothing saved or deleted")
+    finally:
+        records.get = real_get
+
     # Run 1: interrupted after the first member deletion.
     real_delete, calls = repurge.delete_member, {"n": 0}
     def delete_then_stop(*args):
@@ -205,6 +218,13 @@ def verify() -> int:
     gone = [n for n in names if start[n] and not present(ids[n])]
     check(state.exists() and len(gone) == 1, f"2 run 1 stopped in step 1: list saved={state.exists()} deleted so far={gone}")
 
+    # Every intent record of a member still waiting for deletion expires between the runs:
+    # the saved contents must be enough to delete them (real files gone, not simulated reads).
+    waiting = [n for n in ("M1", "M3", "M4", "M6", "M10") if present(ids[n])]
+    for n in waiting:
+        (RP / "records" / intent_key(uuid.UUID(ids[n]["attempt"]))).unlink()
+    check(len(waiting) == 4, f"2 records expired before the re-run for {waiting}")
+
     # Run 2: step 1 completes, stopped before step 2.
     real_step2 = repurge.step2_settle_pending
     repurge.step2_settle_pending = lambda *a: (_ for _ in ()).throw(RuntimeError("injected stop before step 2"))
@@ -213,9 +233,6 @@ def verify() -> int:
     except RuntimeError:
         pass
     repurge.step2_settle_pending = real_step2
-    # M10's intent record disappears between runs (as if it expired): with the saved list, step 2 must still settle M10 done.
-    (RP / "records" / intent_key(uuid.UUID(ids["M10"]["attempt"]))).unlink()
-
     # Run 3: to the end, with the saved list.
     r3 = run(state, backup)
     final = {n: present(ids[n]) for n in names}
@@ -226,9 +243,7 @@ def verify() -> int:
     check(status(ids["M9"]["attempt"]) == "cancelled" and records.exists(cancel_key(uuid.UUID(ids["M9"]["attempt"]))),
           f"3 M9 kept cancelled and its cancel record written: {status(ids['M9']['attempt'])}")
     check(ids["M7"]["attempt"] in r3.no_matching_member, "3 M7 (signed up after the backup) reported as no matching member")
-    # M10's record was removed on purpose after its member was deleted: reported, nothing else unreadable.
-    check(not r3.anomalies and r3.intent_unreadable == [ids["M10"]["attempt"]],
-          f"3 no anomalies {r3.anomalies}; unreadable only M10: {r3.intent_unreadable}")
+    check(not r3.anomalies, f"3 no anomalies {r3.anomalies}")
 
     # Run 4: again, nothing changes.
     r4 = run(state, backup)

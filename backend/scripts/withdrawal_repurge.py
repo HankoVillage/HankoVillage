@@ -6,17 +6,19 @@ Run AFTER restoring a backup and BEFORE starting the service, with the backup ti
 
   0  The backup age (from its file name, fixed before the dump) must be below
      retention - DELTA - epsilon at the time the record list was read; otherwise stop, delete nothing.
-  1  List every record in the records bucket (all pages) and save the list atomically to --state.
-     A re-run with the same --state uses the saved list (reading the bucket again could see records
-     expired in between and flip a decision). For each intent record with no cancel record whose
-     attempt in the restored DB is not cancelled (no row counts as not cancelled): delete the member
-     whose id AND created_at match, and the photos.
+  1  List every record in the records bucket (all pages), read every intent record that has no cancel
+     record, and save the list and those contents atomically to --state. If one cannot be read, stop:
+     nothing is saved or deleted. A re-run with the same --state uses only the saved data (a record
+     may expire in between, which could flip a decision or leave a member undeleted).
+     For each intent record with no cancel record whose attempt in the restored DB is not cancelled
+     (no row counts as not cancelled): delete the member whose id AND created_at match, and the photos.
   2  Settle pending attempts: intent record and no cancel record -> done, else cancelled
      (presumed commit: after a restore nobody can tell whether such an attempt committed).
   3  Cancelled attempts with no cancel record: write it.
   4  Print a report. Exit 0 done, 2 refused (backup too old), 1 error.
 
-Safe to interrupt and run again (same --state). Delete the state file only after the service started.
+Safe to interrupt and run again (same --state). The state file holds member ids and social account ids
+(owner-only file): delete it once the service has started, not before.
 """
 import argparse
 import json
@@ -39,7 +41,15 @@ from app.models.withdrawal_attempt import WithdrawalAttempt
 from app.storage import Storage, get_private_storage, get_records_storage
 from app.provider_unlink import FAILED, unlink_provider
 from app.withdrawal import delete_photos
-from app.withdrawal_records import Listing, list_records, read_intent, write_cancel_if_absent
+from app.withdrawal_records import (
+    IntentRecord,
+    Listing,
+    decode_intent,
+    encode_intent,
+    list_records,
+    read_intent,
+    write_cancel_if_absent,
+)
 
 logger = logging.getLogger("withdrawal_repurge")
 BACKUP_TIME = re.compile(r"(\d{8}T\d{6}Z)")
@@ -47,6 +57,10 @@ BACKUP_TIME = re.compile(r"(\d{8}T\d{6}Z)")
 
 class TooOld(Exception):
     pass
+
+
+class IntentUnreadable(Exception):
+    """A listed intent record could not be read, so its member could not be deleted."""
 
 
 @dataclass
@@ -58,7 +72,6 @@ class Report:
     reused_saved_list: bool = False
     members_deleted: list[str] = field(default_factory=list)       # attempt ids
     no_matching_member: list[str] = field(default_factory=list)    # already gone, or signed up after the backup
-    intent_unreadable: list[str] = field(default_factory=list)     # listed but could not be read: a person must look
     photos_failed: list[str] = field(default_factory=list)
     unlink_failed: list[str] = field(default_factory=list)         # the cleanup script retries done rows
     settled_done: list[str] = field(default_factory=list)
@@ -87,17 +100,43 @@ def save_atomically(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def load_or_list(records: Storage, state: Path, backup: str, report: Report) -> tuple[Listing, datetime]:
-    if state.exists():
-        data = json.loads(state.read_text())
-        if data["backup"] != backup:
-            raise SystemExit(f"state file {state} belongs to backup {data['backup']}, not {backup}; move it away first")
-        report.reused_saved_list = True
-        return Listing.from_json(data["listing"]), datetime.fromisoformat(data["listed_at"])
-    listing = list_records(records)
-    listed_at = datetime.now(timezone.utc)  # the age is checked at the time the list was complete
-    save_atomically(state, json.dumps({"backup": backup, "listed_at": listed_at.isoformat(), "listing": listing.to_json()}))
-    return listing, listed_at
+def read_intents(records: Storage, listing: Listing) -> dict[uuid.UUID, IntentRecord]:
+    """Contents of every intent record that may lead to a deletion (no cancel record)."""
+    intents: dict[uuid.UUID, IntentRecord] = {}
+    unreadable: list[str] = []
+    for attempt_id in sorted(listing.intents - listing.cancels, key=str):
+        try:
+            intent = read_intent(records, attempt_id)
+        except Exception:
+            logger.exception("Could not read intent record: attempt=%s", attempt_id)
+            intent = None
+        if intent is None:
+            unreadable.append(str(attempt_id))
+        else:
+            intents[attempt_id] = intent
+    if unreadable:
+        raise IntentUnreadable(f"{len(unreadable)} listed intent record(s) unreadable: {', '.join(unreadable)}")
+    return intents
+
+
+def load_state(state: Path, backup: str) -> tuple[Listing, dict[uuid.UUID, IntentRecord], datetime]:
+    data = json.loads(state.read_text())
+    if data["backup"] != backup:
+        raise SystemExit(f"state file {state} belongs to backup {data['backup']}, not {backup}; move it away first")
+    if "intents" not in data:
+        raise SystemExit(f"state file {state} has no record contents (older format); move it away first")
+    intents = {uuid.UUID(k): decode_intent(v.encode()) for k, v in data["intents"].items()}
+    return Listing.from_json(data["listing"]), intents, datetime.fromisoformat(data["listed_at"])
+
+
+def save_state(state: Path, backup: str, listing: Listing, intents: dict[uuid.UUID, IntentRecord],
+               listed_at: datetime) -> None:
+    save_atomically(state, json.dumps({
+        "backup": backup,
+        "listed_at": listed_at.isoformat(),
+        "listing": listing.to_json(),
+        "intents": {str(k): encode_intent(v).decode() for k, v in intents.items()},
+    }))
 
 
 def attempt_statuses() -> dict[uuid.UUID, str]:
@@ -116,16 +155,12 @@ def delete_member(user_id: int, created_at: datetime) -> bool:
     return n == 1
 
 
-def step1_delete_members(listing: Listing, records: Storage, photos: Storage, report: Report) -> None:
+def step1_delete_members(listing: Listing, intents: dict[uuid.UUID, IntentRecord], photos: Storage, report: Report) -> None:
     statuses = attempt_statuses()
     for attempt_id in sorted(listing.intents, key=str):
         if attempt_id in listing.cancels or statuses.get(attempt_id) == "cancelled":
             continue
-        intent = read_intent(records, attempt_id)
-        if intent is None:
-            report.intent_unreadable.append(str(attempt_id))
-            logger.error("Intent record listed but unreadable: attempt=%s", attempt_id)
-            continue
+        intent = intents[attempt_id]
         if delete_member(intent.user_id, intent.created_at):
             report.members_deleted.append(str(attempt_id))
         else:
@@ -171,14 +206,22 @@ def run(records: Storage, photos: Storage, backup: str, state: Path,
     taken = backup_time(backup)
     limit = timedelta(seconds=retention_seconds - delta_seconds - skew_seconds)
     report.limit_hours = round(limit.total_seconds() / 3600, 3)
-    listing, listed_at = load_or_list(records, state, backup, report)
+    if state.exists():
+        listing, intents, listed_at = load_state(state, backup)
+        report.reused_saved_list = True
+    else:
+        listing = list_records(records)
+        intents = read_intents(records, listing)
+        listed_at = datetime.now(timezone.utc)  # the age is checked at the time everything was read
     report.listed_at = listed_at.isoformat()
     age = listed_at - taken
     report.backup_age_hours = round(age.total_seconds() / 3600, 3)
     if age >= limit:
         raise TooOld(report.to_json())
+    if not report.reused_saved_list:
+        save_state(state, backup, listing, intents, listed_at)  # before the first deletion
     report.cancel_records = sorted(map(str, listing.cancels))
-    step1_delete_members(listing, records, photos, report)
+    step1_delete_members(listing, intents, photos, report)
     step2_settle_pending(listing, report)
     step3_cancel_records(listing, records, report)
     return report
@@ -197,6 +240,9 @@ def main() -> int:
     except TooOld as exc:
         print("REFUSED: backup too old for the withdrawal records; nothing was deleted\n" + str(exc))
         return 2
+    except IntentUnreadable as exc:
+        print(f"STOPPED: {exc}; nothing was deleted. Run it again; if it repeats, a person must look")
+        return 1
     except Exception:
         logger.exception("Re-purge failed; run it again with the same --state")
         return 1

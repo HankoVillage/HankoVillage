@@ -50,7 +50,7 @@ import json, sys
 text = open(sys.argv[1]).read()
 r = json.loads(text[text.index("{"):])
 print(f"  backup age {r['backup_age_hours']} h (limit {r['limit_hours']} h); members deleted {len(r['members_deleted'])}, "
-      f"no matching member {len(r['no_matching_member'])}, unreadable {len(r['intent_unreadable'])}, "
+      f"no matching member {len(r['no_matching_member'])}, "
       f"photos failed {len(r['photos_failed'])}, settled done {len(r['settled_done'])}, "
       f"settled cancelled {len(r['settled_cancelled'])}, cancel records written {len(r['cancel_records_written'])}, "
       f"anomalies {len(r['anomalies'])}")
