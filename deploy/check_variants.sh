@@ -10,7 +10,7 @@ set -uo pipefail
 C="${CONTAINER:-pgtt-db}"; IMAGE="${IMAGE:-pgtt-api}"; NET="${NETWORK:-pgtt-net}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TOP="$PWD/variants-check-$(date -u +%Y%m%dT%H%M%SZ)"
-CASES=("${@:-M1 M2 M3 M4 M5 M6 M9 M10 M12}")
+CASES=("${@:-M1 M2 M3 M4 M5 M6 M7 M8 M9}")
 read -r -a CASES <<< "${CASES[*]}"
 PGUSER_=$(docker exec "$C" printenv POSTGRES_USER)
 PW=$(docker exec "$C" printenv POSTGRES_PASSWORD)
@@ -37,7 +37,7 @@ backup() {  # backup <database> <delta> [name]  -> dump with the snapshot check;
   else rm -f "$RP/$name"; echo "  backup REFUSED by the snapshot check (exit $rc)"; fi
   return "$rc"
 }
-rawdump() {  # M12 variant: plain pg_dump, no snapshot check
+rawdump() {  # M9 variant: plain pg_dump, no snapshot check
   local name="daily-$(date -u +%Y%m%dT%H%M%SZ).dump"
   docker exec -e POSTGRES_DB="$1" "$C" sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$RP/$name" || die "pg_dump"
   echo "$name" > "$RP/backup_name"; echo "  backup $name (plain pg_dump, no snapshot check)"
@@ -74,12 +74,12 @@ for CASE in "${CASES[@]}"; do
         sleep 1; backup vr_r1 300 || die "backup S2"
         restore vr_r2
         out=$(phase vr_r2 verify); echo "$out" ;;
-      M9)
+      M7)
         phase vr_live start
         backup vr_live 300 || die "backup"
         restore vr_r1
         out=$(phase vr_r1 verify); echo "$out" ;;
-      M12)
+      M9)
         held_start
         sleep 3                                             # the attempt is now pending longer than DELTA (2 s)
         if [ "$MODE" = P ]; then
@@ -94,13 +94,13 @@ for CASE in "${CASES[@]}"; do
         out=$(phase vr_r1 verify); echo "$out" ;;
       *)
         held_start
-        if [ "$CASE" = M10 ]; then
+        if [ "$CASE" = M8 ]; then
           backup vr_live 300 "daily-$(date -u -d '-17 days' +%Y%m%dT%H%M%SZ).dump" || die "backup"
         else
           backup vr_live 300 || die "backup"
         fi
         release
-        [[ "$CASE" =~ ^(M2|M3|M10)$ ]] && phase vr_live after
+        [[ "$CASE" =~ ^(M2|M3|M8)$ ]] && phase vr_live after
         restore vr_r1
         out=$(phase vr_r1 verify); echo "$out" ;;
     esac

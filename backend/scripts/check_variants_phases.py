@@ -6,11 +6,11 @@ database each time: once with protocol P and once with the variant (one mechanis
 variant is a substitution made INSIDE this test process; production code has no variant switch.
 
 Real: the service code (endpoint, T1, intent record, T2, cancel, re-purge), PostgreSQL 16, the
-backup script with the snapshot check (or a plain pg_dump for M12), pg_restore into a new database.
+backup script with the snapshot check (or a plain pg_dump for M9), pg_restore into a new database.
 Emulated (stated in the output):
   - the records bucket is a local folder; for P in M3, a wrapper refuses delete and overwrite as
     the real OCI bucket did (403 RetentionRuleViolation / 404, measured by check_records_oci);
-  - "the record expires" (M10, M12) is the intent record being deleted;
+  - "the record expires" (M8, M9) is the intent record being deleted;
   - "total loss of the server" (M2) is deleting the server-disk folder (the database is replaced
     by the restore anyway);
   - "T2 checks passed, commit in progress" across the backup: the real T2 COMMIT is held (the
@@ -24,9 +24,9 @@ Cases (I1 = no resurrection, I2 = unrelated account not deleted, C = confirmable
   M4  unconditional cancel            T2 commits across the backup, answer lost, cancel + cancel record
   M5  cancel record before DB cancel  T2 commits across the backup, answer lost, cancel record first
   M6  re-purge matches id only        restore, re-purge; B signs up with A's id; backup, restore, re-purge
-  M9  re-purge ignores the DB status  record answer lost, DB cancel committed, no cancel record, backup
-  M10 no backup age check             old backup, record expired
-  M12 no snapshot check               attempt pending longer than DELTA at the backup, record expired
+  M7  re-purge ignores the DB status  record answer lost, DB cancel committed, no cancel record, backup
+  M8  no backup age check             old backup, record expired
+  M9  no snapshot check               attempt pending longer than DELTA at the backup, record expired
 
 Usage: python -m scripts.check_variants_phases <case> <P|V> <phase>
 """
@@ -218,7 +218,7 @@ def start() -> None:
     if CASE == "M6":
         ids["A"] = make_member("A")
         ids["A"].update(withdraw(ids["A"], stop_before_t2=True, run_background=False))
-    elif CASE == "M9":
+    elif CASE == "M7":
         ids["A"] = make_member("A")
         ids["A"].update(withdraw(ids["A"], record_answer_lost=True, no_cancel_record=True))
     else:
@@ -257,7 +257,7 @@ def after() -> None:
             outcome = f"refused ({exc})"
         print(f"after {CASE}/{MODE}: compromise tries to delete the intent record -> {outcome}; "
               f"record still there: {records.exists(key)}")
-    elif CASE in ("M10", "M12"):
+    elif CASE in ("M8", "M9"):
         (RP / "records" / key).unlink()
         print(f"after {CASE}/{MODE}: intent record expired (emulated: deleted): exists={records.exists(key)}")
     elif CASE == "M6":
@@ -268,7 +268,7 @@ def after() -> None:
 
 
 def run_repurge(state_name: str):
-    """The re-purge, with the variant's piece substituted for M6, M9, M10."""
+    """The re-purge, with the variant's piece substituted for M6, M7, M8."""
     backup = (RP / "backup_name").read_text().strip()
     retention = RETENTION
     real_delete, real_step1 = repurge.delete_member, repurge.step1_delete_members
@@ -279,7 +279,7 @@ def run_repurge(state_name: str):
                 db.commit()
             return n == 1
         repurge.delete_member = delete_by_id_only
-    if CASE == "M9" and VARIANT:
+    if CASE == "M7" and VARIANT:
         def step1_ignoring_db(*args):
             real_statuses = repurge.attempt_statuses
             repurge.attempt_statuses = lambda: {}
@@ -288,7 +288,7 @@ def run_repurge(state_name: str):
             finally:
                 repurge.attempt_statuses = real_statuses
         repurge.step1_delete_members = step1_ignoring_db
-    if CASE == "M10" and VARIANT:
+    if CASE == "M8" and VARIANT:
         retention = 10**9  # no age check
     try:
         return repurge.run(records, photos, backup, RP / state_name, retention, DELTA, SKEW)
@@ -319,15 +319,15 @@ def verify() -> int:
         return 0
     if CASE == "M6":
         violated, rule = not final["B"], "I2"
-    elif CASE == "M9":
+    elif CASE == "M7":
         violated, rule = not final["A"], "C"
     else:
         violated, rule = final["A"] and not refused, "I1"
     expect_violation = VARIANT
-    if CASE == "M10" and not VARIANT:
+    if CASE == "M8" and not VARIANT:
         ok = refused and final["A"] == restored["A"]
         outcome = "re-purge REFUSED (backup too old), nothing deleted; the service must not start"
-    elif CASE == "M12" and not VARIANT:
+    elif CASE == "M9" and not VARIANT:
         ok = not violated and not restored["A"]
         outcome = f"{rule} holds"
     else:

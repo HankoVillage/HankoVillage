@@ -74,8 +74,8 @@ VARIANTS = {
     "M3": "no retention rule (a compromised server can delete records)",
     "M4": "no conditional update (status overwritten without the pending condition)",
     "M5": "cancel record written before the DB cancel commits", "M6": "re-purge matches the member number only",
-    "M9": "re-purge ignores the attempt status in the restored DB", "M10": "no backup age check",
-    "M12": "no backup snapshot check",
+    "M7": "re-purge ignores the attempt status in the restored DB", "M8": "no backup age check",
+    "M9": "no backup snapshot check",
 }
 M = "P"
 R = range(N)
@@ -176,7 +176,7 @@ def successors(s: State) -> list:
             add(f"cleanup: cancel#{j+1} record write", cancel=put(s.cancel, j, "present"))
 
     # ---- backup (snapshot check) ----
-    dump_rejected = M != "M12" and any(s.attempt[j] == "pending" and s.delta[j] for j in R)
+    dump_rejected = M != "M9" and any(s.attempt[j] == "pending" and s.delta[j] for j in R)
     if serving(s) and len(s.snaps) < MAX_BACKUPS and not dump_rejected:
         old = tuple(s.t1[j] and s.delta[j] for j in R)
         snap = Snap(s.a, s.b, s.seq_used, s.attempt,
@@ -221,7 +221,7 @@ def successors(s: State) -> list:
 
     # ---- re-purge ----
     if up and s.rx == "needed":
-        if s.age == "old" and M != "M10":
+        if s.age == "old" and M != "M8":
             add("re-purge refused (old backup)", rx="aborted")
         else:
             if s.read_done:
@@ -229,7 +229,7 @@ def successors(s: State) -> list:
             else:
                 si = tuple(x == "present" for x in s.intent)
                 sc = tuple(x == "present" for x in s.cancel)
-            rule = any(si[j] and not sc[j] and (s.attempt[j] != "cancelled" or M == "M9") for j in R)
+            rule = any(si[j] and not sc[j] and (s.attempt[j] != "cancelled" or M == "M7") for j in R)
             hit_a = s.a and rule
             hit_b = M == "M6" and s.b and rule
             add("re-purge 1: delete member", rx="user_done", a=s.a and not hit_a, b=s.b and not hit_b,

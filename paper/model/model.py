@@ -76,9 +76,9 @@ VARIANTS = {
     "M4":  "no conditional update (status overwritten without the pending condition)",
     "M5":  "cancel record written before the DB cancel commits",
     "M6":  "re-purge matches the member number only",
-    "M9":  "re-purge ignores the attempt status in the restored DB",
-    "M10": "no backup age check",
-    "M12": "no backup snapshot check",
+    "M7":  "re-purge ignores the attempt status in the restored DB",
+    "M8": "no backup age check",
+    "M9": "no backup snapshot check",
 }
 M = "P"
 
@@ -182,7 +182,7 @@ def successors(s: State) -> list[tuple[str, State]]:
         add("cleanup: cancel record write", cancel="present")
 
     # ---- backup (with the snapshot check: a pending attempt older than Δ discards the dump) ----
-    dump_rejected = M != "M12" and s.attempt == "pending" and s.delta
+    dump_rejected = M != "M9" and s.attempt == "pending" and s.delta
     if serving(s) and len(s.snaps) < MAX_BACKUPS and not dump_rejected:
         snap = Snap(s.a, s.b, s.attempt, s.seq_used, s.intent != "none", s.cancel != "none",
                     s.t2_committed, s.t1_committed and s.delta)
@@ -224,14 +224,14 @@ def successors(s: State) -> list[tuple[str, State]]:
 
     # ---- re-purge (section 2.3) ----
     if up and s.rx == "needed":
-        if s.age == "old" and M != "M10":                         # M10: no age check, goes on
+        if s.age == "old" and M != "M8":                         # M8: no age check, goes on
             add("re-purge refused (old backup)", rx="aborted")
         else:
             if s.read_done:                         # a rerun reuses the listing saved the first time
                 seen_i, seen_c = s.seen_intent, s.seen_cancel
             else:                                   # first run for this restore: read and save the listing now
                 seen_i, seen_c = s.intent == "present", s.cancel == "present"
-            rule = seen_i and not seen_c and (s.attempt != "cancelled" or M == "M9")   # M9: ignores the status
+            rule = seen_i and not seen_c and (s.attempt != "cancelled" or M == "M7")   # M7: ignores the status
             hit_a = s.a and rule                    # (number, sign-up time) matches A
             hit_b = M == "M6" and s.b and rule      # M6: number only, so B with the same number matches too
             add("re-purge 1: delete member", rx="user_done", a=s.a and not hit_a, b=s.b and not hit_b,
