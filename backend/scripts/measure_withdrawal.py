@@ -97,8 +97,10 @@ def main() -> int:
     with_p: list[float] = []
     before_p: list[float] = []
     answers: set[int] = set()
+    made: list[int] = []  # members made by THIS run (an interrupted earlier run may have left some)
     for i in range(N):
         a, b = make_member(f"P{i}"), make_member(f"B{i}")
+        made += [a[0], b[0]]
         if i % 2 == 0:  # alternate which kind goes first
             s, code = withdraw_with_p(*a)
             with_p.append(s)
@@ -111,12 +113,12 @@ def main() -> int:
         if (i + 1) % 100 == 0:
             print(f"measure: {i + 1}/{N}")
     with SessionLocal() as db:
-        left = db.scalars(select(User.id).where(User.provider_id.like("measure-%"))).all()
+        left = db.scalars(select(User.id).where(User.id.in_(made))).all() if made else []
     print(summary("with P    ", with_p))
     print(summary("before P  ", before_p))
     print(f"added by P: mean {statistics.mean(with_p) - statistics.mean(before_p):.3f} s, "
           f"median {statistics.median(with_p) - statistics.median(before_p):.3f} s")
-    print(f"answers of P {sorted(answers)}, measure members left in the database: {len(left)}")
+    print(f"answers of P {sorted(answers)}, members of this run left in the database: {len(left)}")
     return 0 if answers == {204} and not left else 1
 
 
