@@ -65,6 +65,7 @@ def make_member(tag: str) -> dict:
 def withdraw(member: dict) -> None:
     with SessionLocal() as db:
         before = set(db.scalars(select(WithdrawalAttempt.attempt_id)).all())
+    t = time.monotonic()  # timed: the withdrawal request and its photo deletion, not the attempt-list reads
     db = SessionLocal()
     try:
         response = auth.withdraw(auth.WithdrawalRequest(token=member["pid"]), user=db.get(User, member["id"]), db=db)
@@ -72,6 +73,7 @@ def withdraw(member: dict) -> None:
         db.close()
     if response.background is not None:
         asyncio.run(response.background())
+    member["seconds"] = time.monotonic() - t
     with SessionLocal() as db:
         new = set(db.scalars(select(WithdrawalAttempt.attempt_id)).all()) - before
     member["answer"] = response.status_code
@@ -95,12 +97,13 @@ def prepare() -> None:
 def after_backup() -> None:
     ids = load()
     withdraw(ids["D1"])
-    t = time.monotonic()
     for m in ids["extra"]:
         withdraw(m)
-    if ids["extra"]:
-        print(f"withdraw: {len(ids['extra'])} more members withdrew after the backup: "
-              f"answers {sorted(set(m['answer'] for m in ids['extra']))}, {time.monotonic() - t:.1f} s")
+    after = [ids["D1"]] + ids["extra"]
+    total = sum(m["seconds"] for m in after)
+    print(f"withdraw: {len(after)} members withdrew after the backup (D1 + {len(ids['extra'])} more): "
+          f"answers {sorted(set(m['answer'] for m in after))}, withdrawal handling {total:.1f} s, "
+          f"mean {total / len(after):.3f} s, max {max(m['seconds'] for m in after):.3f} s")
     ids["D4"] = make_member("D4")
     save(ids)
     print(f"withdraw: D1 withdrew after the backup: answer {ids['D1']['answer']}, present={present(ids['D1'])}, "
