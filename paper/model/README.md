@@ -30,7 +30,7 @@ python3 model_n.py 2 P        # 시도 2건 P (약 11분, 메모리 약 1.8GB)
 | `not idem` | 3.2절 재파기 중단 후 재실행 시 최종 상태 불일치 (P는 0) |
 | `Shortest counterexamples` | Table 2 (조건부 갱신 행 = M4, 스냅샷 점검 행 = M9) |
 | `E causes of P` | E 상태의 원인별 대표 경로 (논문 본문에는 싣지 않음) |
-| `model_n.py 2 P`의 `states` | 3.2절 시도 2건 모델 상태 수 |
+| `model_n.py 2 P`의 `states` | 시도 2건 모델 상태 수 (논문 본문에는 싣지 않음) |
 
 ## 기대 출력 (`python3 model.py` 표 부분)
 

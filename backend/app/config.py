@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     # the server must read and delete them, while backups stay create-and-list only.
     oci_records_bucket: str = "hanko-records"
     # How long a record is kept (retention rule and lifecycle rule of the records bucket):
-    # backups 14 days + lifecycle day rounding 1 + cleanup cycle 1 + margin 1 = 17 days.
+    # backups 14 days + lifecycle day rounding 1 + lifecycle runs once a day 1 + margin 1 = 17 days.
     # The re-purge refuses a backup older than this minus DELTA minus clock skew. Tests set minutes.
     withdrawal_record_retention_seconds: int = 17 * 24 * 60 * 60
     # DELTA: an attempt still pending this long after requested_at is cancelled by the cleanup
