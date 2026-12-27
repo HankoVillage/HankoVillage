@@ -17,7 +17,7 @@ Emulated (stated in the output):
     transaction stays open) until the driver has taken the backup;
   - social re-authentication is a stub; no Kakao Admin key is set, so nothing is unlinked.
 
-Cases (I1 = no resurrection, I2 = unrelated account not deleted, C = confirmable cancel kept):
+Cases (I1 = no resurrection, I2 = unrelated account not deleted, I3 = confirmable cancel kept):
   M1  intent record after T2          T2 commits across the backup, server stops before the record
   M2  records on the server disk      T2 commits across the backup, total loss of the server
   M3  no retention rule               T2 commits across the backup, compromise deletes the record
@@ -320,7 +320,7 @@ def verify() -> int:
     if CASE == "M6":
         violated, rule = not final["B"], "I2"
     elif CASE == "M7":
-        violated, rule = not final["A"], "C"
+        violated, rule = not final["A"], "I3"
     else:
         violated, rule = final["A"] and not refused, "I1"
     expect_violation = VARIANT

@@ -254,7 +254,7 @@ def verdicts(s: State) -> dict:
     if s.rx != "done" or s.server != "up":
         return {}
     evidence = [(s.rsnap.attempt[j] == "cancelled") or s.seen_cancel[j] for j in R]
-    # C: A deleted although every intent record seen at restore had cancel evidence
+    # I3: A deleted although every intent record seen at restore had cancel evidence
     c_bad = s.rx_deleted_a and all(evidence[j] for j in R if s.seen_intent[j])
     return {
         "I1": any(s.t2) and s.a,
