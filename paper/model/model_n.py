@@ -259,8 +259,8 @@ def verdicts(s: State) -> dict:
     return {
         "I1": any(s.t2) and s.a,
         "I2": s.rx_deleted_b or (s.rx_deleted_a and not any(s.t1)),
-        "C": c_bad,
-        "E1": s.rx_deleted_a and any(s.t1) and not any(s.t2) and not c_bad,
+        "I3": c_bad,
+        "E": s.rx_deleted_a and any(s.t1) and not any(s.t2) and not c_bad,
     }
 
 
@@ -303,20 +303,20 @@ def repurge_idempotent(s: State) -> bool:
 
 if __name__ == "__main__":
     only = sys.argv[2:] or list(VARIANTS)       # e.g. python3 model_n.py 2 P
-    print(f"{'target':<6} {'states':>8} {'edges':>9} {'I1':>5} {'I2':>5} {'C':>5} {'E1':>6} "
+    print(f"{'target':<6} {'states':>8} {'edges':>9} {'I1':>5} {'I2':>5} {'I3':>5} {'E':>6} "
           f"{'refused':>8} {'not idem':>8}  (N={N})")
     for m in only:
         M = m
         parent, order, edges = bfs(State())
         judged = [s for s in order if verdicts(s)]
-        c = {k: sum(1 for s in judged if verdicts(s)[k]) for k in ("I1", "I2", "C", "E1")}
+        c = {k: sum(1 for s in judged if verdicts(s)[k]) for k in ("I1", "I2", "I3", "E")}
         starts = [s for s in order if s.rx == "needed" and s.age == "young" and s.server == "up"]
         idem = sum(1 for s in starts if not repurge_idempotent(s))
         abort = sum(1 for s in order if s.rx == "aborted")
-        print(f"{m:<6} {len(order):>8} {edges:>9} {c['I1']:>5} {c['I2']:>5} {c['C']:>5} "
-              f"{c['E1']:>6} {abort:>8} {idem:>8}  {VARIANTS[m]}", flush=True)
+        print(f"{m:<6} {len(order):>8} {edges:>9} {c['I1']:>5} {c['I2']:>5} {c['I3']:>5} "
+              f"{c['E']:>6} {abort:>8} {idem:>8}  {VARIANTS[m]}", flush=True)
         if N > 1:
-            for key in ("I1", "I2", "C"):
+            for key in ("I1", "I2", "I3"):
                 hit = next((s for s in judged if verdicts(s)[key]), None)
                 if hit:
                     print(f"    {m} {key} shortest: {' -> '.join(path_to(parent, hit))}", flush=True)

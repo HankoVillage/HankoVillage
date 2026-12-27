@@ -15,7 +15,7 @@ host so they survive between phases); social re-authentication is a stub.
             a record unreadable on the first run (stops, nothing deleted),
             M1's and M10's records expiring between runs, run to the end, run again; then a new member gets M7's
             id (id reuse after restore) and a second re-purge must not delete that new member.
-Expected after the re-purge: deleted M1 M3 M4 M6 M10 (M4 and M6 are E1: presumed commit),
+Expected after the re-purge: deleted M1 M3 M4 M6 M10 (M4 and M6 are E: presumed commit),
 kept M2 M5 M9 and the new member; M9 gets its cancel record; M10's attempt becomes done.
 """
 import asyncio

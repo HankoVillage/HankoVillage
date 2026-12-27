@@ -3,9 +3,9 @@
 Breadth-first search over every reachable state of a finite model:
 one member A, one withdrawal attempt, at most 2 backups and 2 restores,
 plus member B who can sign up with the same member number after a restore.
-After each completed re-purge the invariants I1, I2, C and the reported case E1 are judged.
+After each completed re-purge the invariants I1, I2, I3 and the reported case E are judged.
 
-Run:  python3 model.py            Table 1 rows, shortest counterexamples, E1 causes
+Run:  python3 model.py            Table 1 rows, shortest counterexamples, E causes
       python3 model.py --detail M4   one target with the full shortest paths
 """
 import sys
@@ -47,12 +47,12 @@ class State:
     read_done: bool = False        # re-purge already read and saved the listing for this restore
     # ---- model only (for judging; not in the real system) ----
     t1_committed: bool = False     # the attempt row has ever been committed (I2)
-    t2_committed: bool = False     # T2 has actually committed (I1, E1)
+    t2_committed: bool = False     # T2 has actually committed (I1, E)
     delta: bool = False            # Δ has passed since the attempt was created
     restores: int = 0              # number of restores so far (bounds the search)
     rx_deleted_a: bool = False     # this restore's re-purge deleted A
     rx_deleted_b: bool = False     # this restore's re-purge deleted B
-    cancel_committed: bool = False # a DB cancel was committed while serving (E1 cause)
+    cancel_committed: bool = False # a DB cancel was committed while serving (E cause)
 
 
 def show(s: State) -> str:
@@ -298,8 +298,8 @@ def verdicts(s: State) -> dict:
     return {
         "I1": s.t2_committed and s.a,
         "I2": s.rx_deleted_b or (s.rx_deleted_a and not s.t1_committed),
-        "C": s.rx_deleted_a and cancel_evidence(s),
-        "E1": s.rx_deleted_a and s.t1_committed and not s.t2_committed and not cancel_evidence(s),
+        "I3": s.rx_deleted_a and cancel_evidence(s),
+        "E": s.rx_deleted_a and s.t1_committed and not s.t2_committed and not cancel_evidence(s),
     }
 
 
@@ -317,7 +317,7 @@ def repurge_idempotent(s: State) -> bool:
     return straight == go(s, REPURGE[:1] + [rerun] + REPURGE) == go(s, REPURGE[:2] + [rerun] + REPURGE)
 
 
-KEYS = ("I1", "I2", "C", "E1")
+KEYS = ("I1", "I2", "I3", "E")
 
 
 def explore(m: str):
@@ -334,11 +334,11 @@ def explore(m: str):
 
 
 def e1_causes(parent: dict, order: list) -> list:
-    """Group E1 states by cause = (attempt in the restored backup, DB cancel committed while serving).
+    """Group E states by cause = (attempt in the restored backup, DB cancel committed while serving).
     The representative path is the shortest state of that cause."""
     groups: dict = {}
     for s in order:
-        if verdicts(s).get("E1"):
+        if verdicts(s).get("E"):
             key = (s.rsnap.attempt, s.cancel_committed)
             if key not in groups:
                 groups[key] = [path_to(parent, s), 0]
@@ -347,18 +347,18 @@ def e1_causes(parent: dict, order: list) -> list:
 
 
 def print_table() -> None:
-    print(f"{'target':<6} {'states':>7} {'edges':>8} {'I1':>5} {'I2':>5} {'C':>5} {'E1':>5} "
+    print(f"{'target':<6} {'states':>7} {'edges':>8} {'I1':>5} {'I2':>5} {'I3':>5} {'E':>5} "
           f"{'refused':>8} {'not idem':>8}  removed mechanism")
     found = {}
     for m, desc in VARIANTS.items():
         parent, order, edges, judged, c = explore(m)
         found[m] = (parent, order, judged)
-        print(f"{m:<6} {len(order):>7} {edges:>8} {c['I1']:>5} {c['I2']:>5} {c['C']:>5} {c['E1']:>5} "
+        print(f"{m:<6} {len(order):>7} {edges:>8} {c['I1']:>5} {c['I2']:>5} {c['I3']:>5} {c['E']:>5} "
               f"{c['refused']:>8} {c['not idempotent']:>8}  {'-' if m == 'P' else desc}", flush=True)
     print("\nShortest counterexamples (Table 2)")
     for m in VARIANTS:
         parent, order, judged = found[m]
-        for key in ("I1", "I2", "C"):
+        for key in ("I1", "I2", "I3"):
             hit = next((s for s in judged if verdicts(s)[key]), None)
             if hit:
                 steps = path_to(parent, hit)
@@ -366,7 +366,7 @@ def print_table() -> None:
     global M
     M = "P"
     parent, order, _ = found["P"]
-    print("\nE1 causes of P (attempt in restored backup, DB cancel committed while serving)")
+    print("\nE causes of P (attempt in restored backup, DB cancel committed while serving)")
     for (attempt, cc), (steps, n) in e1_causes(parent, order):
         print(f"  ({attempt}, {cc}): {n} states, shortest: {line(steps)}")
 

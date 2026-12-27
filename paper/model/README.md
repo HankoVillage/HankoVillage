@@ -5,13 +5,13 @@
 
 | 파일 | 내용 |
 |---|---|
-| `model.py` | 시도 1건 모델. P와 변형 9개를 전수 탐색해 Table 1, 최단 반례(Table 2), E1 원인을 출력한다 |
+| `model.py` | 시도 1건 모델. P와 변형 9개를 전수 탐색해 Table 1, 최단 반례(Table 2), E 원인을 출력한다 |
 | `model_n.py` | 같은 규칙을 시도 N건으로 넓힌 모델. N=1이면 `model.py`와 모든 행이 같다 |
 
 ## 실행
 
 ```
-python3 model.py              # Table 1, 최단 반례, E1 원인 (약 1분)
+python3 model.py              # Table 1, 최단 반례, E 원인 (약 1분)
 python3 model.py --detail M4  # 한 대상의 최단 경로를 상태와 함께 출력
 python3 model_n.py 1          # N=1 교차 확인 (model.py와 같은 표)
 python3 model_n.py 2 P        # 시도 2건 P (약 11분, 메모리 약 1.8GB)
@@ -21,19 +21,21 @@ python3 model_n.py 2 P        # 시도 2건 P (약 11분, 메모리 약 1.8GB)
 
 | 출력 | 논문 |
 |---|---|
+| `P`, `M1`~`M9` | Table 1의 대상. P는 제안 프로토콜, M1~M9는 장치를 하나씩 뺀 변형(modified) |
 | `states` | Table 1 상태 수 |
-| `I1`, `I2`, `C` | Table 1의 O(0개 상태)/X(1개 이상) |
-| `E1` | Table 1 E1 상태 수 |
+| `I1`, `I2`, `I3` | Table 1의 O(0개 상태)/X(1개 이상) |
+| `E` | Table 1 E 상태 수 |
+| `T1`, `T2` | `T1`은 논문 2.1절 (1)의 시도 행 커밋, `T2`는 논문의 삭제 트랜잭션 |
 | `refused` | 3.2절 "오래된 백업으로 복구해 재파기가 중단된 상태" |
 | `not idem` | 3.2절 재파기 중단 후 재실행 시 최종 상태 불일치 (P는 0) |
-| `Shortest counterexamples` | Table 2 |
-| `E1 causes of P` | 3.2절 E1의 2×2 경우 |
+| `Shortest counterexamples` | Table 2 (조건부 갱신 행 = M4, 스냅샷 점검 행 = M9) |
+| `E causes of P` | E 상태의 원인별 대표 경로 (논문 본문에는 싣지 않음) |
 | `model_n.py 2 P`의 `states` | 3.2절 시도 2건 모델 상태 수 |
 
 ## 기대 출력 (`python3 model.py` 표 부분)
 
 ```
-target  states    edges    I1    I2     C    E1  refused not idem  removed mechanism
+target  states    edges    I1    I2    I3     E  refused not idem  removed mechanism
 P        29182   113814     0     0     0   356     3606        0  -
 M1       12400    46324   128     0     0     0     1594        0  intent record written after T2
 M2       33066   119583   262     0     0   356     3820        0  records on the server disk (lost with the server)
